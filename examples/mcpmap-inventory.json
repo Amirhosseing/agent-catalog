@@ -1,0 +1,35 @@
+{
+  "schema": "mcpmap.inventory/v1",
+  "engagement": "ACME-2026-12",
+  "assets": [
+    {
+      "url": "https://mcp.example.test/mcp",
+      "host": "mcp.example.test",
+      "kind": "mcp",
+      "state": "reachable",
+      "mcp": {
+        "server_name": "docs",
+        "server_version": "1.2.3",
+        "protocol_version": "2025-06-18",
+        "unauthenticated": true,
+        "tools": [
+          {"name": "search_docs", "description": "Search documentation", "read_only_hint": true},
+          {"name": "run_shell", "description": "Execute a shell command", "destructive_hint": true}
+        ]
+      }
+    },
+    {
+      "url": "https://agent.example.test/.well-known/agent-card.json",
+      "host": "agent.example.test",
+      "kind": "a2a",
+      "state": "reachable",
+      "a2a": {
+        "name": "release-agent",
+        "description": "Release helper agent",
+        "skills": [
+          {"id": "deploy", "name": "deploy", "description": "Deploy a release", "tags": ["release"]}
+        ]
+      }
+    }
+  ]
+}

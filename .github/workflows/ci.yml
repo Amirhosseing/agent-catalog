@@ -1,0 +1,102 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Tests (synthetic fixtures and temp directories only)
+        run: go test ./...
+      - name: Offline doctor self-test (synthetic MCPMap + AIG + agent-preflight fixtures)
+        run: go run ./cmd/agent-catalog doctor
+
+  demo:
+    name: offline catalog demo (import, query, export, diff; no network)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build
+        run: go build -o bin/agent-catalog ./cmd/agent-catalog
+      - name: Import examples and run queries/exports
+        run: |
+          set -euo pipefail
+          ./bin/agent-catalog import --catalog catalog.json --now 2026-12-18T00:00:00Z \
+            examples/mcpmap-inventory.json examples/aig-snapshot.json examples/agent-preflight-report.json
+          ./bin/agent-catalog stats --catalog catalog.json --json > stats.json
+          ./bin/agent-catalog list --catalog catalog.json --out markdown --output list.md
+          ./bin/agent-catalog list --catalog catalog.json --text docs --out json > docs.json
+          ./bin/agent-catalog list --catalog catalog.json --exposed > exposed.txt
+          ./bin/agent-catalog list --catalog catalog.json --kind skill --out markdown > skills.md
+          ./bin/agent-catalog show --catalog catalog.json 'mcp:https://mcp.example.test/mcp' > mcp-docs.json
+          ./bin/agent-catalog export --catalog catalog.json --out json --output catalog-export.json
+          ./bin/agent-catalog export --catalog catalog.json --out csv --output agents.csv
+          cp catalog.json catalog-copy.json
+          ./bin/agent-catalog diff catalog.json catalog-copy.json > diff-same.txt
+          ./bin/agent-catalog import --catalog mcpmap-only.json examples/mcpmap-inventory.json
+          set +e
+          ./bin/agent-catalog diff catalog.json mcpmap-only.json --out json > diff-changed.json
+          code=$?
+          set -e
+          test "$code" -eq 2
+      - name: Assert catalog counts, merge results, filters and exports
+        run: |
+          python3 - <<'PY'
+          import json
+          stats = json.load(open('stats.json'))
+          s = stats['summary']
+          assert (s['agents'], s['mcp_servers'], s['skills'], s['findings'], s['internet_exposed']) == (2, 2, 2, 2, 2), s
+          assert stats['sources'] == 3, stats['sources']
+          docs = json.load(open('docs.json'))['mcp_servers']
+          assert len(docs) == 1 and docs[0]['id'] == 'mcp:https://mcp.example.test/mcp', docs
+          assert docs[0]['server_name'] == 'docs' and len(docs[0]['tools']) == 2 and docs[0]['internet_exposed'], docs[0]
+          assert {o['source'] for o in docs[0]['observations']} == {'mcpmap', 'aig'}, docs[0]['observations']
+          mcp = json.load(open('mcp-docs.json'))
+          assert mcp['server_version'] == '1.2.3' and mcp['auth'] == 'unauthenticated', mcp
+          exported = json.load(open('catalog-export.json'))
+          assert exported['schema'] == 'agent-catalog/v1' and len(exported['agents']) == 2, exported['schema']
+          csv = open('agents.csv').read()
+          assert csv.startswith('kind,id,name,source,owner,environment,url,transport,state,auth,exposed,tools,skills,findings\n'), csv[:80]
+          assert 'mcp:https://mcp.example.test/mcp' in csv and 'skill:release-agent/deploy' in csv
+          assert 'no differences' in open('diff-same.txt').read()
+          diff = json.load(open('diff-changed.json'))
+          assert any(diff.get(k) for k in ('agents_added','agents_removed','agents_changed','mcp_servers_added','mcp_servers_removed','mcp_servers_changed','skills_added','skills_removed','skills_changed')), diff
+          print('catalog demo assertions passed:', s)
+          PY
+      - name: Upload catalog artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-catalog-demo
+          path: |
+            catalog.json
+            catalog-export.json
+            stats.json
+            list.md
+            docs.json
+            mcp-docs.json
+            exposed.txt
+            skills.md
+            agents.csv
+            diff-changed.json

@@ -1,0 +1,26 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Real catalogs and generated artifacts must never be committed
+/catalog.json
+/catalog-copy.json
+/mcpmap-only.json
+/*-export.json
+/agents.csv
+/list.md
+/stats.json
+/diff-*.json
+/diff-*.txt
+/snapshots/
+*.local.json
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

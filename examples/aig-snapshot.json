@@ -1,0 +1,27 @@
+{
+  "schema": "agent-identity-graph/v1",
+  "nodes": [
+    {
+      "id": "agent:platform",
+      "type": "Agent",
+      "name": "platform-agent",
+      "provider": "mcp",
+      "environment": "prod",
+      "internet_exposed": true,
+      "attributes": {"url": "https://agent.example.test/.well-known/agent-card.json"}
+    },
+    {
+      "id": "mcp:docs",
+      "type": "MCPServer",
+      "name": "docs",
+      "provider": "mcp",
+      "environment": "prod",
+      "attributes": {"url": "https://mcp.example.test/mcp"}
+    },
+    {"id": "tool:docs/search_docs", "type": "Tool", "name": "docs/search_docs"}
+  ],
+  "edges": [
+    {"from": "agent:platform", "to": "mcp:docs", "type": "uses"},
+    {"from": "mcp:docs", "to": "tool:docs/search_docs", "type": "exposes"}
+  ]
+}

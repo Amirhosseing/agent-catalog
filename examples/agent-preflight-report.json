@@ -1,0 +1,11 @@
+{
+  "target": "/home/dev/release-agent",
+  "agent": "claude-code",
+  "mcp_servers": [
+    {"name": "local-lint", "command": "npx", "args": ["-y", "lint-mcp"]}
+  ],
+  "skills": ["release-notes"],
+  "findings": [
+    {"rule_id": "mcp/remote-plain-http", "severity": "medium", "title": "Remote MCP over plain HTTP", "server": "local-lint"}
+  ]
+}
