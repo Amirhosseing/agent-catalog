@@ -4,6 +4,10 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/agent-catalog` (applies to releases tagged after this change).
+
 ### Planned
 
 - Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM).
