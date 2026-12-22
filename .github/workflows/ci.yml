@@ -17,8 +17,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: true
@@ -26,15 +26,27 @@ jobs:
         run: go vet ./...
       - name: Tests (synthetic fixtures and temp directories only)
         run: go test ./...
-      - name: Offline doctor self-test (synthetic MCPMap + AIG + agent-preflight fixtures)
+      - name: Offline doctor self-test (synthetic MCPMap + AIG + agent-preflight fixtures, signing, annotations, AgentIR, HTTP handler)
         run: go run ./cmd/agent-catalog doctor
 
-  demo:
-    name: offline catalog demo (import, query, export, diff; no network)
+  lint:
+    name: staticcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+  demo:
+    name: offline catalog demo (import, query, export, diff, annotate, sign, serve; loopback only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: true
@@ -85,8 +97,110 @@ jobs:
           assert any(diff.get(k) for k in ('agents_added','agents_removed','agents_changed','mcp_servers_added','mcp_servers_removed','mcp_servers_changed','skills_added','skills_removed','skills_changed')), diff
           print('catalog demo assertions passed:', s)
           PY
+      - name: Exercise v0.2 features (sign/verify, annotate, AgentIR, verified import, read-only serve)
+        run: |
+          set -euo pipefail
+          # Signing: keygen, detached signature over a source artifact, signed export.
+          ./bin/agent-catalog keygen --private demo-private.pem --public demo-public.pem > keygen.txt
+          cp examples/mcpmap-inventory.json signed-inventory.json
+          ./bin/agent-catalog sign --key demo-private.pem --now 2026-12-22T00:00:00Z signed-inventory.json > sign.txt
+          ./bin/agent-catalog verify --public-key demo-public.pem signed-inventory.json > verify-mcpmap.txt
+          ./bin/agent-catalog export --catalog catalog.json --out json --output catalog-signed.json \
+            --sign-key demo-private.pem --signed-at 2026-12-22T00:00:00Z 2> export-sign.txt
+          ./bin/agent-catalog verify --public-key demo-public.pem catalog-signed.json --json > verify-export.json
+          ./bin/agent-catalog import --catalog verified.json --verify-key demo-public.pem --require-signature \
+            --now 2026-12-22T00:00:00Z signed-inventory.json > verified-import.txt
+
+          # Ownership annotations and expiring attestations.
+          ./bin/agent-catalog annotate --catalog catalog.json 'mcp:https://mcp.example.test/mcp' \
+            --owner platform-sec --expires 2026-12-31 --note 'annual review' --now 2026-12-22T00:00:00Z > annotate.txt
+          ./bin/agent-catalog annotate --catalog catalog.json 'skill:release-agent/deploy' \
+            --expires 2026-12-22 --now 2026-12-22T00:00:00Z >> annotate.txt
+          ./bin/agent-catalog list --catalog catalog.json --owner platform-sec --out json > owner.json
+          ./bin/agent-catalog list --catalog catalog.json --expired --now 2027-01-01T00:00:00Z --out json > expired.json
+          ./bin/agent-catalog list --catalog catalog.json --expired --now 2026-12-22T00:00:00Z --out json > not-expired.json
+          ./bin/agent-catalog list --catalog catalog.json --expiring-before 2026-12-31 --now 2026-12-22T00:00:00Z --out json > expiring.json
+          ./bin/agent-catalog stats --catalog catalog.json --json > stats-annotated.json
+          ./bin/agent-catalog export --catalog catalog.json --out json --output catalog-annotated.json
+
+          # AgentIR case manifest.
+          ./bin/agent-catalog import --catalog agentir.json --now 2026-12-22T00:00:00Z examples/agentir-manifest.json > agentir-import.txt
+          ./bin/agent-catalog list --catalog agentir.json --source agentir --out json > agentir-list.json
+
+          # Read-only server on loopback (no token needed for loopback).
+          ./bin/agent-catalog serve --catalog catalog.json --listen 127.0.0.1:18090 > serve.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:18090/healthz > healthz.json 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:18090/api/stats > api-stats.json
+          curl -fsS 'http://127.0.0.1:18090/api/entries?owner=platform-sec' > api-owner.json
+          curl -fsS 'http://127.0.0.1:18090/api/entries?expired=true&now=2027-01-01T00:00:00Z' > api-expired.json
+          curl -fsS --path-as-is 'http://127.0.0.1:18090/api/entries/mcp:https://mcp.example.test/mcp' > api-entry.json
+          curl -fsS http://127.0.0.1:18090/ > index.html
+          curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18090/api/entries > post-status.txt
+          kill -TERM "$pid"
+          wait "$pid" || true
+      - name: Assert v0.2 features
+        run: |
+          python3 - <<'PY'
+          import json
+          v = open('verify-mcpmap.txt').read()
+          assert 'OK: signature verified' in v and 'agent-catalog.signature/v1' in v, v
+          vs = json.load(open('verify-export.json'))
+          assert vs['schema'] == 'agent-catalog.signature/v1' and vs['algorithm'] == 'ed25519', vs
+          assert vs['file'] == 'catalog-signed.json' and vs['signed_at'] == '2026-12-22T00:00:00Z' and len(vs['key_id']) == 16, vs
+          assert 'export signed' in open('export-sign.txt').read()
+          vi = open('verified-import.txt').read()
+          assert 'verified signed-inventory.json' in vi and 'kind=mcpmap' in vi, vi
+          assert json.load(open('verified.json'))['schema'] == 'agent-catalog/v1'
+
+          ann = open('annotate.txt').read()
+          assert 'owner=platform-sec expires=2026-12-31 status=valid' in ann, ann
+          assert 'expires=2026-12-22 status=valid' in ann, ann
+          owner = json.load(open('owner.json'))
+          assert len(owner['mcp_servers']) == 1 and owner['mcp_servers'][0]['id'] == 'mcp:https://mcp.example.test/mcp', owner
+          assert owner['mcp_servers'][0]['owner'] == 'platform-sec'
+          assert owner['mcp_servers'][0]['attestation']['expires'] == '2026-12-31'
+          expired = json.load(open('expired.json'))
+          ids = {e['id'] for e in expired.get('mcp_servers', []) + expired.get('skills', []) + expired.get('agents', [])}
+          assert ids == {'mcp:https://mcp.example.test/mcp', 'skill:release-agent/deploy'}, ids
+          not_expired = json.load(open('not-expired.json'))
+          assert not (not_expired.get('mcp_servers') or not_expired.get('skills') or not_expired.get('agents')), not_expired
+          expiring = json.load(open('expiring.json'))
+          ids2 = {e['id'] for e in expiring.get('mcp_servers', []) + expiring.get('skills', []) + expiring.get('agents', [])}
+          assert ids2 == ids, ids2
+          sa = json.load(open('stats-annotated.json'))
+          assert sa['summary']['attested'] == 2, sa['summary']
+          cat = json.load(open('catalog-annotated.json'))
+          docs = [m for m in cat['mcp_servers'] if m['id'] == 'mcp:https://mcp.example.test/mcp'][0]
+          assert docs['owner'] == 'platform-sec' and docs['attestation']['expires'] == '2026-12-31', docs
+
+          air = json.load(open('agentir-list.json'))['agents']
+          assert len(air) == 2 and {a['id'] for a in air} == {'agent:agentir/claude', 'agent:agentir/codex'}, air
+          claude = [a for a in air if a['id'] == 'agent:agentir/claude'][0]
+          assert claude['harness'] == 'claude' and claude['source'] == 'agentir' and claude['attributes']['agentir_artifacts'] == 2, claude
+
+          health = json.load(open('healthz.json'))
+          assert health['status'] == 'ok' and health['read_only'] is True and health['entries'] == 6, health
+          assert health['schema'] == 'agent-catalog/v1'
+          ast = json.load(open('api-stats.json'))
+          assert ast['read_only'] is True and ast['summary']['agents'] == 2 and ast['summary']['mcp_servers'] == 2 and ast['summary']['skills'] == 2, ast
+          ao = json.load(open('api-owner.json'))
+          assert ao['counts']['total'] == 1 and ao['mcp_servers'][0]['id'] == 'mcp:https://mcp.example.test/mcp', ao['counts']
+          ae = json.load(open('api-expired.json'))
+          assert ae['counts']['total'] == 2 and ae['query']['expired'] is True, ae['counts']
+          aentry = json.load(open('api-entry.json'))
+          assert aentry['id'] == 'mcp:https://mcp.example.test/mcp' and aentry['attestation']['expires'] == '2026-12-31', aentry
+          html = open('index.html').read()
+          assert 'Agent Catalog' in html and 'docs (mcp.example.test)' in html and 'platform-sec' in html, html[:200]
+          assert '<script' not in html.lower()
+          assert open('post-status.txt').read().strip() == '405', open('post-status.txt').read()
+          print('v0.2 demo assertions passed')
+          PY
       - name: Upload catalog artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-catalog-demo
           path: |
@@ -100,3 +214,19 @@ jobs:
             skills.md
             agents.csv
             diff-changed.json
+            annotate.txt
+            owner.json
+            expired.json
+            expiring.json
+            stats-annotated.json
+            catalog-signed.json
+            catalog-signed.json.sig
+            verify-export.json
+            verified-import.txt
+            agentir-list.json
+            healthz.json
+            api-stats.json
+            api-owner.json
+            api-entry.json
+            index.html
+            post-status.txt

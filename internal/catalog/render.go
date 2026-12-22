@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // RenderJSON renders the full catalog (or a query result) as indented JSON.
@@ -21,6 +22,10 @@ func RenderJSON(c *Catalog) (string, error) {
 // RenderQueryText renders a human-readable result list.
 func RenderQueryText(r QueryResult) string {
 	var b strings.Builder
+	now := r.Query.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	entries := len(r.Agents) + len(r.MCPServers) + len(r.Skills)
 	fmt.Fprintf(&b, "agents=%d mcp_servers=%d skills=%d\n", len(r.Agents), len(r.MCPServers), len(r.Skills))
 	if entries == 0 {
@@ -46,6 +51,7 @@ func RenderQueryText(r QueryResult) string {
 			if len(a.Findings) > 0 {
 				flags = append(flags, fmt.Sprintf("findings=%d", len(a.Findings)))
 			}
+			flags = append(flags, attestationFlags(a.Owner, a.Attestation, now)...)
 			fmt.Fprintf(&b, "  %s\n    name=%s source=%s %s\n", a.ID, a.Name, firstNonEmpty(a.Source, "?"), strings.Join(flags, " "))
 		}
 	}
@@ -71,16 +77,37 @@ func RenderQueryText(r QueryResult) string {
 			if len(m.Findings) > 0 {
 				flags = append(flags, fmt.Sprintf("findings=%d", len(m.Findings)))
 			}
+			flags = append(flags, attestationFlags(m.Owner, m.Attestation, now)...)
 			fmt.Fprintf(&b, "  %s\n    name=%s source=%s %s\n", m.ID, m.Name, firstNonEmpty(m.Source, "?"), strings.Join(flags, " "))
 		}
 	}
 	if len(r.Skills) > 0 {
 		b.WriteString("\nSkills:\n")
 		for _, s := range r.Skills {
-			fmt.Fprintf(&b, "  %s\n    name=%s owner=%s kind=%s source=%s\n", s.ID, s.Name, firstNonEmpty(s.AgentName, s.Owner, "-"), firstNonEmpty(s.Kind, "skill"), firstNonEmpty(s.Source, "?"))
+			extra := attestationFlags(s.Owner, s.Attestation, now)
+			suffix := ""
+			if len(extra) > 0 {
+				suffix = " " + strings.Join(extra, " ")
+			}
+			fmt.Fprintf(&b, "  %s\n    name=%s owner=%s kind=%s source=%s%s\n", s.ID, s.Name, firstNonEmpty(s.AgentName, s.Owner, "-"), firstNonEmpty(s.Kind, "skill"), firstNonEmpty(s.Source, "?"), suffix)
 		}
 	}
 	return b.String()
+}
+
+// attestationFlags renders ownership/expiry annotations for text output.
+func attestationFlags(owner string, att *Attestation, now time.Time) []string {
+	var flags []string
+	if strings.TrimSpace(owner) != "" {
+		flags = append(flags, "owner="+owner)
+	}
+	if att != nil && strings.TrimSpace(att.Expires) != "" {
+		flags = append(flags, "expires="+att.Expires)
+		if IsExpired(att, now) {
+			flags = append(flags, "EXPIRED")
+		}
+	}
+	return flags
 }
 
 // RenderQueryMarkdown renders a Markdown table view of the query result.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Load reads a catalog JSON file. A missing file returns an empty catalog and
@@ -396,16 +397,19 @@ func (s *MergeStats) add(o *MergeStats) {
 
 // Query filters catalog entries. Empty fields match everything.
 type Query struct {
-	Kind        string // agent | mcp | skill ("" = all)
-	Text        string // substring over id, name, url, owner, tools, skills
-	Source      string // mcpmap | aig | agent-preflight | manual
-	Tag         string
-	Owner       string
-	Environment string
-	Exposed     bool
-	State       string
-	Severity    string
-	Limit       int
+	Kind          string // agent | mcp | skill ("" = all)
+	Text          string // substring over id, name, url, owner, tools, skills
+	Source        string // mcpmap | aig | agent-preflight | manual | agentir
+	Tag           string
+	Owner         string
+	Environment   string
+	Exposed       bool
+	State         string
+	Severity      string
+	Expired       bool      // only entries whose attestation expiry date is before Now (UTC date)
+	ExpiresBefore string    // only entries whose attestation expires on or before this YYYY-MM-DD date
+	Now           time.Time `json:"-"` // reference time for Expired (zero = time.Now())
+	Limit         int
 }
 
 // QueryResult is the filtered view returned by Query.
@@ -435,13 +439,50 @@ func (c *Catalog) Search(q Query) QueryResult {
 	if limit <= 0 {
 		limit = 1000
 	}
+	now := q.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	expiresBefore := strings.TrimSpace(q.ExpiresBefore)
+	if expiresBefore != "" && ValidateDate(expiresBefore) != nil {
+		// An unparseable date cannot match any attestation expiry.
+		return res
+	}
+	attMatch := func(att *Attestation) bool {
+		if q.Expired && !IsExpired(att, now) {
+			return false
+		}
+		if expiresBefore != "" {
+			if att == nil || strings.TrimSpace(att.Expires) == "" || att.Expires > expiresBefore {
+				return false
+			}
+		}
+		return true
+	}
+	ownerMatch := func(owner string, att *Attestation, aliases ...string) bool {
+		if q.Owner == "" {
+			return true
+		}
+		if strings.EqualFold(owner, q.Owner) {
+			return true
+		}
+		if att != nil && strings.EqualFold(att.Owner, q.Owner) {
+			return true
+		}
+		for _, a := range aliases {
+			if strings.EqualFold(a, q.Owner) {
+				return true
+			}
+		}
+		return false
+	}
 	wantKind := strings.ToLower(strings.TrimSpace(q.Kind))
 	if wantKind == "" || wantKind == KindAgent {
 		for _, a := range c.Agents {
 			if q.Source != "" && !hasSource(a.Source, a.Observations, q.Source) {
 				continue
 			}
-			if q.Owner != "" && !strings.EqualFold(a.Owner, q.Owner) {
+			if !ownerMatch(a.Owner, a.Attestation) {
 				continue
 			}
 			if q.Environment != "" && !strings.EqualFold(a.Environment, q.Environment) {
@@ -454,6 +495,9 @@ func (c *Catalog) Search(q Query) QueryResult {
 				continue
 			}
 			if q.Tag != "" && !containsFold(a.Skills, q.Tag) {
+				continue
+			}
+			if !attMatch(a.Attestation) {
 				continue
 			}
 			if !match(a.ID, a.Name, a.URL, a.Owner, a.Harness, strings.Join(a.Skills, " "), strings.Join(a.MCPServers, " ")) {
@@ -469,7 +513,7 @@ func (c *Catalog) Search(q Query) QueryResult {
 			if q.Source != "" && !hasSource(m.Source, m.Observations, q.Source) {
 				continue
 			}
-			if q.Owner != "" && !strings.EqualFold(m.Owner, q.Owner) {
+			if !ownerMatch(m.Owner, m.Attestation) {
 				continue
 			}
 			if q.Environment != "" && !strings.EqualFold(m.Environment, q.Environment) {
@@ -491,6 +535,9 @@ func (c *Catalog) Search(q Query) QueryResult {
 			if q.Tag != "" && !containsFold(toolNames, q.Tag) && !strings.EqualFold(m.Name, q.Tag) {
 				continue
 			}
+			if !attMatch(m.Attestation) {
+				continue
+			}
 			if !match(m.ID, m.Name, m.URL, m.Owner, m.Command, m.ServerName, strings.Join(toolNames, " ")) {
 				continue
 			}
@@ -504,13 +551,16 @@ func (c *Catalog) Search(q Query) QueryResult {
 			if q.Source != "" && !hasSource(s.Source, s.Observations, q.Source) {
 				continue
 			}
-			if q.Owner != "" && !strings.EqualFold(s.Owner, q.Owner) && !strings.EqualFold(s.AgentName, q.Owner) {
+			if !ownerMatch(s.Owner, s.Attestation, s.AgentName) {
 				continue
 			}
 			if q.Environment != "" && !strings.EqualFold(s.Environment, q.Environment) {
 				continue
 			}
 			if q.Tag != "" && !slicesContain(s.Tags, q.Tag) && !strings.EqualFold(s.Kind, q.Tag) {
+				continue
+			}
+			if !attMatch(s.Attestation) {
 				continue
 			}
 			if !match(s.ID, s.Name, s.Description, s.AgentName, strings.Join(s.Tags, " ")) {

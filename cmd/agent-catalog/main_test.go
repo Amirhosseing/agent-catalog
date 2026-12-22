@@ -37,7 +37,7 @@ func TestMetaAndDoctor(t *testing.T) {
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "import --catalog") {
 		t.Errorf("help: code=%d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "agent-catalog 0.1.0") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "agent-catalog 0.2.0") {
 		t.Errorf("version: code=%d out=%q", code, out)
 	}
 	code, out, _ := runCLI(t, "version", "--json")

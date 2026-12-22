@@ -6,11 +6,48 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 
 ### Planned
 
-- SQLite backend and read-only `serve` HTTP UI/API.
-- Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, AgentIR manifests, CycloneDX AI-BOM).
-- Source artifact signature verification and signed catalog exports.
-- Scheduled diff alerts, ownership annotations and expiring attestations.
+- Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM).
+- Scheduled diff/expiry alerting and webhook/CI integrations.
+- Key rotation/revocation guidance, signed attestations and multi-signature policies.
 - Richer skill schema (inputs/outputs, risk hints) and cross-catalog federation.
+- Server ergonomics: optional live reload and TLS termination guidance.
+
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- **Read-only catalog server** (`agent-catalog serve --catalog FILE [--listen 127.0.0.1:8090] [--token-file FILE]`):
+  - JSON endpoints `/healthz`, `/api/stats`, `/api/entries` (filters `kind`, `text`/`q`, `source`, `owner`, `environment`, `state`, `tag`, `severity`, `exposed`, `expired`, `expiring_before`, `limit`, `now`) and `/api/entries/<id>`; `400` on malformed parameters, `404` on unknown entries.
+  - One embedded offline HTML page (`/`) listing and filtering entries with a server-side GET form; no CDN, no scripts, no images, `html/template` escaping, strict CSP and security headers.
+  - Loopback listener by default; non-loopback addresses (including `0.0.0.0`/empty host) are refused without a bearer token from `--token-file` or `AGENT_CATALOG_TOKEN`; constant-time bearer check on every route when configured.
+  - Read-only (`GET`/`HEAD` only, `405` otherwise), immutable in-memory snapshot, conservative HTTP timeouts, graceful `SIGINT`/`SIGTERM` shutdown. Tests use `httptest` plus one loopback listener test.
+- **Ed25519 signing and verification** (`internal/sign`):
+  - `keygen` (PKCS#8 private / PKIX public PEM, refuses overwrite), `sign` (detached `<file>.sig`, schema `agent-catalog.signature/v1`, hex `key_id`, `signed_at`, `file`, `sha256`, base64 signature over raw bytes), `verify` (`--public-key`, `--sig`, `--json`).
+  - `export --sign-key FILE [--signed-at RFC3339]` writes `<output>.sig` for the exported JSON/text/Markdown/CSV (requires `--output FILE`).
+  - `import --verify-key FILE [--require-signature]` verifies each artifact's `<artifact>.sig` before importing anything; missing sidecars warn unless `--require-signature` is set; failures leave the catalog untouched.
+  - `verify`/`import` also verify sibling source artifact signatures with the same pinned key: `mcpmap.signature/v1`, `agentir.signature/v1`, `agent-identity-graph.signature/v1` (digest-signed, `ed25519:` key ID) and `aig.file-signature/v1`.
+- **Ownership annotations and expiring attestations**:
+  - Additive `attestation` object (`owner`, `expires` YYYY-MM-DD UTC, `note`, `updated_at`) on agents, MCP servers and skills; `agent-catalog/v1` remains backward compatible.
+  - `annotate --catalog FILE <id...> [--owner NAME] [--expires YYYY-MM-DD] [--note TEXT] [--clear] [--clear-expiry] [--now RFC3339]`: atomic multi-ID annotation, sets entry `owner`, survives re-imports, validates dates and rejects conflicting flags.
+  - `list --expired`, `--expiring-before YYYY-MM-DD`, `--now RFC3339`; `--owner` also matches attestation owner. Expiry is inclusive through the UTC expiry date.
+  - `stats` adds `attested`/`expired` counts; text output shows `owner=`, `expires=` and `EXPIRED`; `diff`/`show`/JSON export include annotations.
+- **AgentIR case manifest importer** (`agentir.case/v1`): auto-detected; creates one coding-agent entry per harness (`agent:agentir/<harness>`) with artifact counts, categories, tool/created-at attributes and observations from manifest metadata only. Evidence files are never opened. Validates schema, non-empty `files`, unique non-empty file IDs.
+- **Doctor self-test** extended with Ed25519 sign/verify/tamper checks, annotation/expiry filter checks, AgentIR import and an in-memory HTTP handler check (22 assertions).
+- **Tests**: unit tests for `internal/sign`, `internal/server` (httptest), annotations/expiry/AgentIR in `internal/catalog`, and CLI tests for `annotate`, `serve` (validation + end-to-end loopback with and without token), `keygen`/`sign`/`verify`, signed exports and signed source imports.
+- **Docs/CI**: README sections for the server, signing, annotations and AgentIR importer with updated limits/roadmap; CHANGELOG, CONTRIBUTING, SECURITY updated; `examples/agentir-manifest.json`; CI demo exercises annotate, signed exports, verified imports, AgentIR and the live read-only server; workflow actions pinned to commit SHAs.
+
+### Changed
+
+- Version bumped to `0.2.0` (CLI, release script default).
+- Unknown import kind errors now list `agentir`; CSV export header and existing commands/flags/exit codes are unchanged.
+- Staticcheck v0.8.2 findings in existing code fixed (unused helpers, loop simplifications).
+
+### Known limitations
+
+- JSON catalog store only (deliberate zero-dependency choice; no SQLite driver).
+- Server serves an in-memory snapshot (no live reload), has no built-in TLS or write API, and supports a single optional bearer token.
+- No key rotation/revocation, transparency log or signed attestations; agent-preflight artifacts have no native signature format.
+- AgentIR import is manifest-level only (harness coding agents, counts/categories), not per-session or findings.
 
 ## [0.1.0] - 2026-12-18
 
@@ -41,5 +78,6 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 - No live collection; artifacts must be produced by sibling tools first.
 - URL identity is normalized only for case and trailing slashes.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-catalog/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-catalog/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Amirhosseing/agent-catalog/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/agent-catalog/releases/tag/v0.1.0

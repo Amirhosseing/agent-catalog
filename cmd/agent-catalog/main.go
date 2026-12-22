@@ -4,47 +4,71 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Amirhosseing/agent-catalog/internal/catalog"
 	"github.com/Amirhosseing/agent-catalog/internal/selftest"
+	"github.com/Amirhosseing/agent-catalog/internal/server"
+	"github.com/Amirhosseing/agent-catalog/internal/sign"
 	"github.com/Amirhosseing/agent-catalog/internal/version"
 )
 
 const usageText = `agent-catalog — offline registry of agents, MCP servers and skills
 
 Usage:
-  agent-catalog import --catalog FILE [--kind auto|mcpmap|aig|agent-preflight] [--now RFC3339] <file...>
+  agent-catalog import --catalog FILE [--kind auto|mcpmap|aig|agent-preflight|agentir]
+                       [--verify-key FILE] [--require-signature] [--now RFC3339] <file...>
   agent-catalog list   --catalog FILE [--kind agent|mcp|skill] [--text Q] [--source S] [--owner O]
                        [--environment E] [--state STATE] [--tag T] [--severity SEV] [--exposed]
+                       [--expired] [--expiring-before YYYY-MM-DD] [--now RFC3339]
                        [--out text|json|markdown] [--output FILE] [--limit N]
   agent-catalog show   --catalog FILE <id>        Show one catalog entry in full
   agent-catalog stats  --catalog FILE [--json]    Summary counts
   agent-catalog export --catalog FILE [--out json|text|markdown|csv] [--output FILE]
+                       [--sign-key FILE] [--signed-at RFC3339]
   agent-catalog diff   <old-catalog.json> <new-catalog.json> [--out text|json|markdown]
+  agent-catalog annotate --catalog FILE <id...> [--owner NAME] [--expires YYYY-MM-DD]
+                       [--note TEXT] [--clear] [--clear-expiry] [--now RFC3339]
+  agent-catalog serve  --catalog FILE [--listen 127.0.0.1:8090] [--token-file FILE]
+  agent-catalog keygen [--private agent-catalog-private.pem] [--public agent-catalog-public.pem]
+  agent-catalog sign   --key PRIVATE.pem [--output FILE] [--now RFC3339] <file>
+  agent-catalog verify --public-key PUBLIC.pem [--sig FILE] [--json] <file>
   agent-catalog doctor                            Offline self-test with synthetic fixtures
   agent-catalog version [--json]
   agent-catalog help
 
 Notes:
   * Imports are offline and read-only; they never execute anything from the
-    input artifacts. Network access is never used.
+    input artifacts. Network access is never used, except the optional
+    read-only HTTP server started explicitly by "serve" (loopback by default).
   * MCPMap inventories (mcpmap.inventory/v1), AIG snapshots
-    (agent-identity-graph/v1) and agent-preflight JSON reports are auto-detected.
+    (agent-identity-graph/v1), agent-preflight JSON reports and AgentIR case
+    manifests (agentir.case/v1) are auto-detected.
   * Entries merge deterministically by identity: external MCP servers and A2A
     agents by URL, local MCP servers by name/command, skills by owner+name.
   * Catalog JSON schema: agent-catalog/v1. Default catalog file: catalog.json.
+  * Signatures are detached Ed25519 sidecars (<file>.sig, schema
+    agent-catalog.signature/v1). "verify" also accepts mcpmap, agentir and
+    agent-identity-graph source artifact signatures with a pinned public key.
 `
 
 const defaultCatalogFile = "catalog.json"
+
+// notifyContext is a test seam for the signal-aware serve context.
+var notifyContext = signal.NotifyContext
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -79,6 +103,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdExport(args[1:], stdout, stderr)
 	case "diff":
 		return cmdDiff(args[1:], stdout, stderr)
+	case "annotate":
+		return cmdAnnotate(args[1:], stdout, stderr)
+	case "serve":
+		return cmdServe(args[1:], stdout, stderr)
+	case "keygen":
+		return cmdKeygen(args[1:], stdout, stderr)
+	case "sign":
+		return cmdSign(args[1:], stdout, stderr)
+	case "verify":
+		return cmdVerify(args[1:], stdout, stderr)
 	case "doctor":
 		res, err := selftest.Run(version.Version)
 		if err != nil {
@@ -173,14 +207,19 @@ func loadCatalog(path string, mustExist bool) (*catalog.Catalog, error) {
 func cmdImport(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("import")
 	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file (created if missing)")
-	kind := fs.String("kind", "auto", "artifact kind: auto | mcpmap | aig | agent-preflight")
+	kind := fs.String("kind", "auto", "artifact kind: auto | mcpmap | aig | agent-preflight | agentir")
 	now := fs.String("now", "", "fixed RFC3339 timestamp for provenance fields")
+	verifyKey := fs.String("verify-key", "", "verify each artifact's detached <file>.sig with this Ed25519 public key PEM")
+	requireSig := fs.Bool("require-signature", false, "fail when an imported artifact has no detached signature (requires --verify-key)")
 	if code, done := parse(fs, args, stderr); done {
 		return code
 	}
 	files := fs.Args()
 	if len(files) == 0 {
 		return fail(stderr, fmt.Errorf("import requires at least one artifact file"))
+	}
+	if *requireSig && strings.TrimSpace(*verifyKey) == "" {
+		return fail(stderr, fmt.Errorf("--require-signature requires --verify-key FILE"))
 	}
 	ts := strings.TrimSpace(*now)
 	if ts == "" {
@@ -191,6 +230,21 @@ func cmdImport(args []string, stdout, stderr io.Writer) int {
 	c, err := loadCatalog(*catalogPath, false)
 	if err != nil {
 		return fail(stderr, err)
+	}
+	// Verify all artifacts before importing any so a bad signature leaves the
+	// catalog untouched.
+	if key := strings.TrimSpace(*verifyKey); key != "" {
+		for _, f := range files {
+			sig, verified, err := sign.VerifySourceFile(f, key, *requireSig)
+			if err != nil {
+				return fail(stderr, fmt.Errorf("%s: %w", f, err))
+			}
+			if verified {
+				fmt.Fprintf(stdout, "verified %s: schema=%s key_id=%s sha256=%s\n", f, sig.Schema, sig.KeyID, sig.SHA256)
+			} else {
+				fmt.Fprintf(stderr, "warning: %s has no detached signature (%s); importing unverified\n", f, sign.SignaturePath(f))
+			}
+		}
 	}
 	var total catalog.MergeStats
 	for _, f := range files {
@@ -231,6 +285,9 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	tag := fs.String("tag", "", "filter by skill/tag/tool name")
 	severity := fs.String("severity", "", "filter entries with a finding of this severity")
 	exposed := fs.Bool("exposed", false, "only internet-exposed entries")
+	expired := fs.Bool("expired", false, "only entries whose attestation expiry date has passed")
+	expiringBefore := fs.String("expiring-before", "", "only entries whose attestation expires on or before YYYY-MM-DD")
+	nowFlag := fs.String("now", "", "fixed RFC3339 reference time for --expired (default now)")
 	outFmt := fs.String("out", "text", "output format: text | json | markdown")
 	output := fs.String("output", "", "write results to file instead of stdout")
 	limit := fs.Int("limit", 1000, "maximum results per kind")
@@ -240,11 +297,24 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() > 0 {
 		return fail(stderr, fmt.Errorf("list takes no positional arguments (got %q)", fs.Arg(0)))
 	}
+	if strings.TrimSpace(*expiringBefore) != "" {
+		if err := catalog.ValidateDate(*expiringBefore); err != nil {
+			return fail(stderr, fmt.Errorf("invalid --expiring-before: %w", err))
+		}
+	}
+	var now time.Time
+	if strings.TrimSpace(*nowFlag) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*nowFlag))
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --now %q (want RFC3339): %w", *nowFlag, err))
+		}
+		now = t.UTC()
+	}
 	c, err := catalog.Load(*catalogPath)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	res := c.Search(catalog.Query{Kind: *kind, Text: *text, Source: *source, Tag: *tag, Owner: *owner, Environment: *environment, Exposed: *exposed, State: *state, Severity: *severity, Limit: *limit})
+	res := c.Search(catalog.Query{Kind: *kind, Text: *text, Source: *source, Tag: *tag, Owner: *owner, Environment: *environment, Exposed: *exposed, State: *state, Severity: *severity, Expired: *expired, ExpiresBefore: strings.TrimSpace(*expiringBefore), Now: now, Limit: *limit})
 	var content string
 	switch strings.ToLower(*outFmt) {
 	case "text":
@@ -335,6 +405,8 @@ func cmdStats(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Skills: %d\n", sum.Skills)
 	fmt.Fprintf(stdout, "Linked findings: %d\n", sum.Findings)
 	fmt.Fprintf(stdout, "Internet-exposed entries: %d\n", sum.InternetExposed)
+	fmt.Fprintf(stdout, "Attested entries: %d\n", sum.Attested)
+	fmt.Fprintf(stdout, "Expired attestations: %d\n", sum.Expired)
 	fmt.Fprintf(stdout, "Agents by source: %s\n", formatCounts(sum.AgentsBySource))
 	fmt.Fprintf(stdout, "MCP servers by source: %s\n", formatCounts(sum.MCPBySource))
 	fmt.Fprintf(stdout, "Skills by source: %s\n", formatCounts(sum.SkillsBySource))
@@ -377,8 +449,24 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file")
 	outFmt := fs.String("out", "json", "output format: json | text | markdown | csv")
 	output := fs.String("output", "", "write export to file instead of stdout")
+	signKey := fs.String("sign-key", "", "optional Ed25519 private key PEM: write a detached signature for the export (<output>.sig)")
+	signedAt := fs.String("signed-at", "", "fixed RFC3339 signing time for --sign-key (default now)")
 	if code, done := parse(fs, args, stderr); done {
 		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(stderr, fmt.Errorf("export takes no positional arguments (got %q)", fs.Arg(0)))
+	}
+	if strings.TrimSpace(*signKey) != "" && (strings.TrimSpace(*output) == "" || *output == "-") {
+		return fail(stderr, fmt.Errorf("--sign-key requires --output FILE (the export is signed as written)"))
+	}
+	signTime := time.Now().UTC()
+	if strings.TrimSpace(*signedAt) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*signedAt))
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --signed-at %q (want RFC3339): %w", *signedAt, err))
+		}
+		signTime = t.UTC()
 	}
 	c, err := catalog.Load(*catalogPath)
 	if err != nil {
@@ -401,8 +489,23 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	default:
 		return fail(stderr, fmt.Errorf("invalid --out %q (want json, text, markdown or csv)", *outFmt))
 	}
+	var sig *sign.Signature
+	if key := strings.TrimSpace(*signKey); key != "" {
+		s, err := sign.SignBytes(filepath.Base(*output), []byte(content), key, signTime)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		sig = &s
+	}
 	if err := writeOutput(*output, content, stdout); err != nil {
 		return fail(stderr, err)
+	}
+	if sig != nil {
+		sigFile := *output + sign.SigSuffix
+		if err := sign.WriteSignature(*sig, sigFile); err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintf(stderr, "agent-catalog: export signed (%s), signature written to %s\n", sig.KeyID, sigFile)
 	}
 	return 0
 }
@@ -443,5 +546,261 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 	if !d.Empty() {
 		return 2
 	}
+	return 0
+}
+
+func cmdAnnotate(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("annotate")
+	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file")
+	owner := fs.String("owner", "", "owner name to set on the entry")
+	expires := fs.String("expires", "", "attestation expiry date YYYY-MM-DD (UTC, valid through end of day)")
+	note := fs.String("note", "", "free-form attestation note")
+	clear := fs.Bool("clear", false, "remove the attestation annotation from the entry")
+	clearExpiry := fs.Bool("clear-expiry", false, "remove only the attestation expiry date")
+	nowFlag := fs.String("now", "", "fixed RFC3339 timestamp for attestation updated_at (default now)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	ids := fs.Args()
+	if len(ids) == 0 {
+		return fail(stderr, fmt.Errorf("annotate requires at least one catalog entry ID"))
+	}
+	c, err := catalog.Load(*catalogPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	ann := catalog.Annotation{Owner: *owner, Expires: *expires, Note: *note, Clear: *clear, ClearExpiry: *clearExpiry, Now: *nowFlag}
+	n, err := c.Annotate(ids, ann)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := catalog.Save(c, *catalogPath); err != nil {
+		return fail(stderr, err)
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(*nowFlag) != "" {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(*nowFlag)); err == nil {
+			now = t.UTC()
+		}
+	}
+	for _, id := range ids {
+		entryOwner, att, ok := lookupEntryAnnotation(c, strings.TrimSpace(id))
+		if !ok {
+			continue
+		}
+		exp := "-"
+		status := "none"
+		if att != nil && att.Expires != "" {
+			exp = att.Expires
+			status = catalog.ExpiryStatus(att, now)
+		}
+		fmt.Fprintf(stdout, "annotated %s: owner=%s expires=%s status=%s\n", id, firstNonEmpty(entryOwner, "-"), exp, status)
+	}
+	fmt.Fprintf(stdout, "catalog %s: %d entr%s annotated\n", *catalogPath, n, pluralY(n))
+	return 0
+}
+
+func pluralY(n int) string {
+	if n == 1 {
+		return "y"
+	}
+	return "ies"
+}
+
+func lookupEntryAnnotation(c *catalog.Catalog, id string) (string, *catalog.Attestation, bool) {
+	for _, a := range c.Agents {
+		if a.ID == id {
+			return a.Owner, a.Attestation, true
+		}
+	}
+	for _, m := range c.MCPServers {
+		if m.ID == id {
+			return m.Owner, m.Attestation, true
+		}
+	}
+	for _, s := range c.Skills {
+		if s.ID == id {
+			return firstNonEmpty(s.Owner, s.AgentName), s.Attestation, true
+		}
+	}
+	return "", nil, false
+}
+
+func cmdServe(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("serve")
+	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file")
+	listen := fs.String("listen", "127.0.0.1:8090", "listen address (loopback default; non-loopback requires a bearer token)")
+	tokenFile := fs.String("token-file", "", "file containing a bearer token (or set AGENT_CATALOG_TOKEN)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(stderr, fmt.Errorf("serve takes no positional arguments (got %q)", fs.Arg(0)))
+	}
+	token, err := serveToken(*tokenFile)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := validateListen(*listen, token); err != nil {
+		return fail(stderr, err)
+	}
+	c, err := catalog.Load(*catalogPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	c.Normalize()
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return fail(stderr, fmt.Errorf("listen %s: %w", *listen, err))
+	}
+	h := server.NewHandler(c, version.Version, token)
+	srv := server.NewHTTPServer(ln.Addr().String(), h)
+	authMode := "none (loopback)"
+	if token != "" {
+		authMode = "bearer token"
+	}
+	fmt.Fprintf(stdout, "agent-catalog: serving read-only catalog %s on http://%s (auth: %s)\n", *catalogPath, ln.Addr().String(), authMode)
+	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fail(stderr, err)
+		}
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		fmt.Fprintln(stderr, "agent-catalog: server stopped")
+	}
+	return 0
+}
+
+// serveToken reads the bearer token from --token-file (preferred) or the
+// AGENT_CATALOG_TOKEN environment variable.
+func serveToken(tokenFile string) (string, error) {
+	var tok string
+	if path := strings.TrimSpace(tokenFile); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read token file: %w", err)
+		}
+		tok = strings.TrimSpace(string(data))
+		if tok == "" {
+			return "", fmt.Errorf("token file %s is empty", path)
+		}
+	} else {
+		tok = strings.TrimSpace(os.Getenv("AGENT_CATALOG_TOKEN"))
+	}
+	if strings.ContainsAny(tok, " \t\r\n") {
+		return "", fmt.Errorf("bearer token must not contain whitespace")
+	}
+	return tok, nil
+}
+
+// isLoopbackHost reports whether host is localhost or a literal loopback IP.
+// Empty hosts (bind all interfaces) and other hostnames are non-loopback.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateListen(addr, token string) error {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("invalid --listen %q: %w", addr, err)
+	}
+	if port == "" {
+		return fmt.Errorf("invalid --listen %q: missing port", addr)
+	}
+	if !isLoopbackHost(host) && strings.TrimSpace(token) == "" {
+		return fmt.Errorf("refusing to listen on non-loopback address %q without a bearer token (use --token-file FILE or AGENT_CATALOG_TOKEN)", addr)
+	}
+	return nil
+}
+
+func cmdKeygen(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("keygen")
+	priv := fs.String("private", "agent-catalog-private.pem", "private key output path (PKCS#8 PEM)")
+	pub := fs.String("public", "agent-catalog-public.pem", "public key output path (PKIX PEM)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(stderr, fmt.Errorf("keygen takes no positional arguments (got %q)", fs.Arg(0)))
+	}
+	keyID, err := sign.GenerateKeypair(*priv, *pub)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Key ID: %s\nPrivate key: %s\nPublic key: %s\n", keyID, *priv, *pub)
+	return 0
+}
+
+func cmdSign(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("sign")
+	key := fs.String("key", "", "Ed25519 private key PEM path (required)")
+	output := fs.String("output", "", "detached signature output path (default <file>.sig)")
+	fs.StringVar(output, "o", "", "detached signature output path (alias for --output)")
+	nowFlag := fs.String("now", "", "fixed RFC3339 signing time (default now)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() != 1 {
+		return fail(stderr, fmt.Errorf("sign requires exactly one file argument"))
+	}
+	if strings.TrimSpace(*key) == "" {
+		return fail(stderr, fmt.Errorf("--key is required"))
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(*nowFlag) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*nowFlag))
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --now %q (want RFC3339): %w", *nowFlag, err))
+		}
+		now = t.UTC()
+	}
+	target := fs.Arg(0)
+	sigPath := *output
+	if sigPath == "" {
+		sigPath = sign.SignaturePath(target)
+	}
+	sig, err := sign.SignFile(target, *key, sigPath, now)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Signed %s with key %s; signature written to %s (sha256 %s)\n", target, sig.KeyID, sigPath, sig.SHA256)
+	return 0
+}
+
+func cmdVerify(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("verify")
+	pubKey := fs.String("public-key", "", "Ed25519 public key PEM path (required)")
+	sigPath := fs.String("sig", "", "detached signature path (default <file>.sig)")
+	asJSON := fs.Bool("json", false, "emit signature metadata as JSON")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() != 1 {
+		return fail(stderr, fmt.Errorf("verify requires exactly one file argument"))
+	}
+	if strings.TrimSpace(*pubKey) == "" {
+		return fail(stderr, fmt.Errorf("--public-key is required"))
+	}
+	target := fs.Arg(0)
+	sig, err := sign.VerifyFile(target, *pubKey, *sigPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *asJSON {
+		return printJSON(stdout, sig, stderr)
+	}
+	fmt.Fprintf(stdout, "OK: signature verified for %s (schema %s, key_id %s, algorithm %s, signed_at %s, sha256 %s)\n",
+		target, sig.Schema, sig.KeyID, sig.Algorithm, firstNonEmpty(sig.SignedAt, "-"), sig.SHA256)
 	return 0
 }

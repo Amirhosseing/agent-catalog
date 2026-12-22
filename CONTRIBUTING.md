@@ -4,7 +4,7 @@ Thanks for helping build an offline, deterministic registry for agents, MCP serv
 
 ## Safety invariants
 
-- **Offline only.** Import, query, export, diff and doctor must never use the network. Do not add network calls or telemetry.
+- **Offline only.** Import, query, export, diff and doctor must never use the network. Do not add network calls or telemetry. The only network-capable component is the explicit, read-only `serve` command, which binds loopback by default and must never write the catalog.
 - **No execution.** Never execute commands, paths, URLs or code found in imported artifacts. Everything is parsed as data.
 - **No secrets.** Never include real credentials, tokens, customer names or engagement inventories in fixtures, examples, tests or issues. Use synthetic domains, account IDs and demo names.
 - **Strict, deterministic storage.** Catalog JSON has a fixed schema; unknown fields must be rejected on load, output sorted deterministically, writes atomic. No timestamps that change between identical runs unless supplied (`--now`).
@@ -22,16 +22,19 @@ cd agent-catalog
 go test ./...
 go vet ./...
 go run ./cmd/agent-catalog doctor
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 ```
 
-`doctor` imports synthetic MCPMap inventory, AIG snapshot and agent-preflight report fixtures into a temp catalog and checks 15 assertions (counts, cross-linking/merge, filters, determinism, idempotent re-import).
+`doctor` imports synthetic MCPMap inventory, AIG snapshot and agent-preflight report fixtures into a temp catalog and checks 22 assertions (counts, cross-linking/merge, filters, determinism, idempotent re-import, Ed25519 sign/verify and tamper rejection, annotations/expiry filters, AgentIR import and the read-only HTTP handler).
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `cmd/agent-catalog/` | CLI (`import`, `list`, `show`, `stats`, `export`, `diff`, `doctor`, `version`) |
-| `internal/catalog/` | Model, strict store, importers (MCPMap/AIG/agent-preflight), query, diff, renderers |
+| `cmd/agent-catalog/` | CLI (`import`, `list`, `show`, `stats`, `export`, `diff`, `annotate`, `serve`, `keygen`, `sign`, `verify`, `doctor`, `version`) |
+| `internal/catalog/` | Model, annotations/attestations, strict store, importers (MCPMap/AIG/agent-preflight/AgentIR), query, diff, renderers |
+| `internal/server/` | Read-only HTTP handler, JSON API and embedded offline HTML page |
+| `internal/sign/` | Ed25519 keygen, detached signing/verification, sibling artifact signature schemas |
 | `internal/selftest/` | Offline doctor self-test |
 | `examples/` | Synthetic source artifacts used by docs, tests and CI demo |
 | `scripts/build-release.sh` | Cross-platform release archives + checksums |
@@ -58,9 +61,15 @@ go run ./cmd/agent-catalog doctor
 - Keep merges additive: fill empty fields, union lists, keep observations, propagate exposure monotonically.
 - Update `doctor` and tests for expected counts.
 
+## Adding a signature format or server route
+
+- Source artifact signature schemas are verified in `internal/sign.VerifyBytes`; add a schema case there with tests for valid, tampered and wrong-key cases. Signatures are detached `<file>.sig` sidecars and verification must fail closed.
+- New server routes belong in `internal/server` with tests using `httptest`. Keep the server read-only (`GET`/`HEAD` only), escape all catalog data through `html/template`, keep the HTML page free of external resources/scripts, and preserve the CSP/security headers.
+- Schema changes must be additive fields with `omitempty` so existing `agent-catalog/v1` catalogs keep loading.
+
 ## Code style
 
-- `gofmt -w cmd internal`, `go vet ./...`, `go test ./...`.
+- `gofmt -w cmd internal`, `go vet ./...`, `go test ./...`, `go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...`.
 - Deterministic output: sorted slices, no map-order dependence in rendered text/JSON.
 - Conventional commits: `feat(import):`, `feat(query):`, `fix(store):`, `docs:`, `test:`, `ci:`.
 

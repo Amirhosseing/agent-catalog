@@ -5,7 +5,7 @@ NAME="agent-catalog"
 PKG="./cmd/agent-catalog"
 VERSION_PKG="github.com/Amirhosseing/agent-catalog/internal/version"
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 VERSION="${VERSION#v}"
 COMMIT="${COMMIT:-unknown}"
 COMMIT="${COMMIT:0:7}"

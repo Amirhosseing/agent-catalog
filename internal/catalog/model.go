@@ -51,6 +51,16 @@ type Observation struct {
 	LastSeen   string `json:"last_seen,omitempty"`
 }
 
+// Attestation is a manual ownership annotation with an optional expiry date.
+// It is additive metadata: imported entries keep their provenance and the
+// annotation records who attested the entry and until when.
+type Attestation struct {
+	Owner     string `json:"owner,omitempty"`
+	Expires   string `json:"expires,omitempty"` // YYYY-MM-DD (UTC, valid through the end of that day)
+	Note      string `json:"note,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"` // RFC3339
+}
+
 // Agent is one cataloged agent (coding-agent config, manifest or external A2A agent).
 type Agent struct {
 	ID              string         `json:"id"`
@@ -68,6 +78,7 @@ type Agent struct {
 	Credentials     []string       `json:"credentials,omitempty"`
 	Findings        []FindingRef   `json:"findings,omitempty"`
 	Attributes      map[string]any `json:"attributes,omitempty"`
+	Attestation     *Attestation   `json:"attestation,omitempty"`
 	FirstSeen       string         `json:"first_seen,omitempty"`
 	LastSeen        string         `json:"last_seen,omitempty"`
 	Observations    []Observation  `json:"observations,omitempty"`
@@ -96,6 +107,7 @@ type MCPServer struct {
 	Findings        []FindingRef   `json:"findings,omitempty"`
 	Source          string         `json:"source,omitempty"`
 	Attributes      map[string]any `json:"attributes,omitempty"`
+	Attestation     *Attestation   `json:"attestation,omitempty"`
 	FirstSeen       string         `json:"first_seen,omitempty"`
 	LastSeen        string         `json:"last_seen,omitempty"`
 	Observations    []Observation  `json:"observations,omitempty"`
@@ -128,6 +140,7 @@ type Skill struct {
 	OutputModes  []string       `json:"output_modes,omitempty"`
 	Source       string         `json:"source,omitempty"`
 	Attributes   map[string]any `json:"attributes,omitempty"`
+	Attestation  *Attestation   `json:"attestation,omitempty"`
 	Observations []Observation  `json:"observations,omitempty"`
 }
 
@@ -267,18 +280,31 @@ type Summary struct {
 	SkillsBySource  map[string]int `json:"skills_by_source"`
 	Findings        int            `json:"findings"`
 	InternetExposed int            `json:"internet_exposed"`
+	Attested        int            `json:"attested"`
+	Expired         int            `json:"expired"`
 }
 
 // Summary computes counts by kind and primary source.
 func (c *Catalog) Summary() Summary {
+	today := time.Now().UTC().Format("2006-01-02")
 	s := Summary{Agents: len(c.Agents), MCPServers: len(c.MCPServers), Skills: len(c.Skills),
 		AgentsBySource: map[string]int{}, MCPBySource: map[string]int{}, SkillsBySource: map[string]int{}}
+	countAttestation := func(a *Attestation) {
+		if a == nil || (a.Owner == "" && a.Expires == "" && a.Note == "") {
+			return
+		}
+		s.Attested++
+		if a.Expires != "" && a.Expires < today {
+			s.Expired++
+		}
+	}
 	for _, a := range c.Agents {
 		s.AgentsBySource[primarySource(a.Source, a.Observations)]++
 		s.Findings += len(a.Findings)
 		if a.InternetExposed {
 			s.InternetExposed++
 		}
+		countAttestation(a.Attestation)
 	}
 	for _, m := range c.MCPServers {
 		s.MCPBySource[primarySource(m.Source, m.Observations)]++
@@ -286,9 +312,11 @@ func (c *Catalog) Summary() Summary {
 		if m.InternetExposed {
 			s.InternetExposed++
 		}
+		countAttestation(m.Attestation)
 	}
 	for _, k := range c.Skills {
 		s.SkillsBySource[primarySource(k.Source, k.Observations)]++
+		countAttestation(k.Attestation)
 	}
 	return s
 }
@@ -457,11 +485,6 @@ func mergeTime(first, last string) (string, string) {
 		return last, first
 	}
 	return first, last
-}
-
-func parseTime(s string) (time.Time, bool) {
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(s))
-	return t, err == nil
 }
 
 func firstNonEmpty(vals ...string) string {

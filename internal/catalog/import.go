@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -26,6 +27,8 @@ func DetectKind(data []byte) string {
 			return "aig"
 		case strings.HasPrefix(s, "agent-preflight"):
 			return "agent-preflight"
+		case s == "agentir.case/v1":
+			return "agentir"
 		case s == Schema:
 			return "catalog"
 		}
@@ -79,8 +82,10 @@ func ImportBytes(c *Catalog, data []byte, kind, path, now string) (MergeStats, e
 		st, err = importAIG(c, data, path, now)
 	case "agent-preflight", "preflight", "agentpreflight":
 		st, err = importAgentPreflight(c, data, path, now)
+	case "agentir", "agentir-case", "agentir-manifest":
+		st, err = importAgentIR(c, data, path, now)
 	default:
-		return st, fmt.Errorf("unknown import kind %q (want mcpmap, aig or agent-preflight)", kind)
+		return st, fmt.Errorf("unknown import kind %q (want mcpmap, aig, agent-preflight or agentir)", kind)
 	}
 	if err != nil {
 		return st, err
@@ -88,8 +93,6 @@ func ImportBytes(c *Catalog, data []byte, kind, path, now string) (MergeStats, e
 	c.Normalize()
 	return st, nil
 }
-
-func addStats(dst *MergeStats, src MergeStats) { dst.add(&src) }
 
 // ---------- MCPMap ----------
 
@@ -292,12 +295,8 @@ func importMCPMap(c *Catalog, data []byte, path, now string) (MergeStats, error)
 						AgentID: ag.ID, AgentName: owner, Owner: owner, Provider: "mcpmap",
 						Source: "mcpmap", Attributes: extra, Observations: []Observation{obs},
 					}
-					for _, t := range stringList(extra["tags"]) {
-						sk.Tags = append(sk.Tags, t)
-					}
-					for _, t := range stringList(extra["examples"]) {
-						sk.Examples = append(sk.Examples, t)
-					}
+					sk.Tags = append(sk.Tags, stringList(extra["tags"])...)
+					sk.Examples = append(sk.Examples, stringList(extra["examples"])...)
 					delete(sk.Attributes, "tags")
 					delete(sk.Attributes, "examples")
 					if strings.TrimSpace(desc) == "" {
@@ -522,9 +521,7 @@ func importAgentPreflight(c *Catalog, data []byte, path, now string) (MergeStats
 			Auth: s.auth, Harness: harness, OwnerAgent: agentName, Source: "agent-preflight",
 			Attributes: s.attrs, Observations: []Observation{obs},
 		}
-		for _, f := range s.findings {
-			m.Findings = append(m.Findings, f)
-		}
+		m.Findings = append(m.Findings, s.findings...)
 		added, mst := c.MergeMCPServer(m)
 		if added {
 			st.MCPAdded++
@@ -756,6 +753,121 @@ func preflightSkills(doc map[string]any) []pfSkill {
 		}
 	}
 	return out
+}
+
+// ---------- AgentIR case manifest ----------
+
+type agentirManifest struct {
+	Schema     string `json:"schema"`
+	CreatedAt  string `json:"created_at"`
+	SourceRoot string `json:"source_root"`
+	Tool       string `json:"tool"`
+	Files      []struct {
+		ID           string `json:"id"`
+		OriginalPath string `json:"original_path"`
+		EvidencePath string `json:"evidence_path"`
+		SHA256       string `json:"sha256"`
+		Size         int64  `json:"size"`
+		Harness      string `json:"harness"`
+		Category     string `json:"category"`
+		CollectedAt  string `json:"collected_at"`
+	} `json:"files"`
+}
+
+// importAgentIR catalogs the harnesses represented in an AgentIR case
+// manifest (agentir.case/v1). One coding-agent entry is produced per harness
+// with artifact counts and categories; evidence contents are never read.
+func importAgentIR(c *Catalog, data []byte, path, now string) (MergeStats, error) {
+	var st MergeStats
+	var m agentirManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return st, fmt.Errorf("parse AgentIR manifest: %w", err)
+	}
+	if m.Schema != "agentir.case/v1" {
+		return st, fmt.Errorf("unsupported AgentIR manifest schema %q (want agentir.case/v1)", m.Schema)
+	}
+	if len(m.Files) == 0 {
+		return st, fmt.Errorf("AgentIR manifest has no files")
+	}
+	ids := map[string]bool{}
+	type harnessSummary struct {
+		artifacts   int
+		categories  map[string]bool
+		first, last string
+	}
+	byHarness := map[string]*harnessSummary{}
+	for i, f := range m.Files {
+		if strings.TrimSpace(f.ID) == "" {
+			return st, fmt.Errorf("AgentIR manifest file %d has empty id", i)
+		}
+		if ids[f.ID] {
+			return st, fmt.Errorf("AgentIR manifest has duplicate file id %q", f.ID)
+		}
+		ids[f.ID] = true
+		harness := strings.TrimSpace(f.Harness)
+		if harness == "" {
+			continue
+		}
+		hs := byHarness[harness]
+		if hs == nil {
+			hs = &harnessSummary{categories: map[string]bool{}}
+			byHarness[harness] = hs
+		}
+		hs.artifacts++
+		if cat := strings.TrimSpace(f.Category); cat != "" {
+			hs.categories[cat] = true
+		}
+		if ts := strings.TrimSpace(f.CollectedAt); ts != "" {
+			hs.first, hs.last = mergeTime(hs.first, ts)
+		}
+	}
+	ref := filepath.Base(path)
+	seen := firstNonEmpty(strings.TrimSpace(m.CreatedAt), now)
+	harnesses := make([]string, 0, len(byHarness))
+	for h := range byHarness {
+		harnesses = append(harnesses, h)
+	}
+	sort.Strings(harnesses)
+	for _, harness := range harnesses {
+		hs := byHarness[harness]
+		cats := make([]string, 0, len(hs.categories))
+		for cat := range hs.categories {
+			cats = append(cats, cat)
+		}
+		sort.Strings(cats)
+		first, last := mergeTime(hs.first, hs.last)
+		first, last = firstNonEmpty(first, seen), firstNonEmpty(last, seen)
+		attrs := map[string]any{
+			"agentir_artifacts":  hs.artifacts,
+			"agentir_categories": cats,
+		}
+		if strings.TrimSpace(m.Tool) != "" {
+			attrs["agentir_tool"] = strings.TrimSpace(m.Tool)
+		}
+		if strings.TrimSpace(m.CreatedAt) != "" {
+			attrs["agentir_case_created_at"] = strings.TrimSpace(m.CreatedAt)
+		}
+		ag := Agent{
+			ID:         "agent:agentir/" + NormalizeKey(harness),
+			Name:       harness + " (agentir)",
+			Kind:       "coding-agent",
+			Harness:    harness,
+			Source:     "agentir",
+			Attributes: attrs,
+			FirstSeen:  first,
+			LastSeen:   last,
+			Observations: []Observation{{
+				Source: "agentir", Ref: ref, ObservedAt: firstNonEmpty(seen, first), LastSeen: last,
+			}},
+		}
+		added, ast := c.MergeAgent(ag)
+		if added {
+			st.AgentsAdded++
+		} else if ast != nil {
+			st.AgentsUpdated += ast.AgentsUpdated
+		}
+	}
+	return st, nil
 }
 
 func extractBase(target string) string {

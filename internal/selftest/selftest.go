@@ -6,12 +6,17 @@ package selftest
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Amirhosseing/agent-catalog/internal/catalog"
+	"github.com/Amirhosseing/agent-catalog/internal/server"
+	"github.com/Amirhosseing/agent-catalog/internal/sign"
 )
 
 const (
@@ -52,6 +57,16 @@ const (
   "skills": ["release-notes"],
   "findings": [
     {"rule_id": "mcp/remote-plain-http", "severity": "medium", "title": "Remote MCP over plain HTTP", "server": "local-lint"}
+  ]
+}`
+	agentirFixture = `{
+  "schema": "agentir.case/v1",
+  "created_at": "2026-12-18T00:00:00Z",
+  "source_root": "/home/dev",
+  "tool": "agentir",
+  "files": [
+    {"id": "EV-0001", "original_path": "/home/dev/.claude/settings.json", "evidence_path": "home/.claude/settings.json", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 10, "harness": "claude", "category": "settings", "collected_at": "2026-12-18T00:00:00Z"},
+    {"id": "EV-0002", "original_path": "/home/dev/.claude/session.jsonl", "evidence_path": "home/.claude/session.jsonl", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 20, "harness": "claude", "category": "session", "collected_at": "2026-12-18T00:00:00Z"}
   ]
 }`
 )
@@ -97,7 +112,7 @@ func Run(version string) (Result, error) {
 	var lines []string
 	lines = append(lines, fmt.Sprintf("Agent Catalog doctor (version %s)", version))
 	lines = append(lines, "mode: offline synthetic fixtures in a temp directory; no network access")
-	lines = append(lines, fmt.Sprintf("imported 3 sources: mcpmap inventory, AIG snapshot, agent-preflight report"))
+	lines = append(lines, "imported 3 sources: mcpmap inventory, AIG snapshot, agent-preflight report")
 	lines = append(lines, fmt.Sprintf("agents=%d mcp_servers=%d skills=%d findings=%d exposed=%d",
 		sum.Agents, sum.MCPServers, sum.Skills, sum.Findings, sum.InternetExposed))
 	lines = append(lines, fmt.Sprintf("by source: agents=%v mcp_servers=%v skills=%v", sortedMap(sum.AgentsBySource), sortedMap(sum.MCPBySource), sortedMap(sum.SkillsBySource)))
@@ -172,6 +187,72 @@ func Run(version string) (Result, error) {
 	before.Normalize()
 	check(catalog.DiffCatalogs(c, before).Empty(), "re-importing the same artifacts produces an empty diff")
 
+	// Signing primitives: Ed25519 keygen, detached sign, verify, tamper rejection.
+	priv := filepath.Join(dir, "keys", "private.pem")
+	pub := filepath.Join(dir, "keys", "public.pem")
+	keyID, kerr := sign.GenerateKeypair(priv, pub)
+	signedFile := filepath.Join(dir, "catalog-export.json")
+	_ = os.WriteFile(signedFile, b1, 0o644)
+	fixed := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	sig, serr := sign.SignFile(signedFile, priv, "", fixed)
+	vsig, verr := sign.VerifyFile(signedFile, pub, "")
+	check(kerr == nil && len(keyID) == 16 && serr == nil && verr == nil && sig.Schema == sign.SignatureSchema && vsig.SHA256 == sig.SHA256 && vsig.KeyID == keyID,
+		"Ed25519 keygen + detached sign/verify round-trip (agent-catalog.signature/v1)")
+	if verr == nil {
+		_ = os.WriteFile(signedFile, append(append([]byte{}, b1...), ' '), 0o644)
+		_, terr := sign.VerifyFile(signedFile, pub, "")
+		check(terr != nil, "tampered export fails signature verification")
+	}
+
+	// Ownership annotations and expiring attestations.
+	annNow := "2026-12-20T00:00:00Z"
+	_, aerr := c.Annotate([]string{docs.ID}, catalog.Annotation{Owner: "platform-sec", Expires: "2026-12-31", Note: "annual review", Now: annNow})
+	docsAfter := catalog.MCPServer{}
+	for _, m := range c.MCPServers {
+		if m.ID == docs.ID {
+			docsAfter = m
+		}
+	}
+	check(aerr == nil && docsAfter.Owner == "platform-sec" && docsAfter.Attestation != nil && docsAfter.Attestation.Expires == "2026-12-31" && docsAfter.Attestation.Owner == "platform-sec",
+		"annotate sets owner and expiring attestation on an entry")
+	beforeExpiry := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	afterExpiry := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	check(len(c.Search(catalog.Query{Owner: "platform-sec"}).MCPServers) == 1 &&
+		len(c.Search(catalog.Query{Expired: true, Now: beforeExpiry}).MCPServers) == 0 &&
+		len(c.Search(catalog.Query{Expired: true, Now: afterExpiry}).MCPServers) == 1 &&
+		len(c.Search(catalog.Query{ExpiresBefore: "2026-12-31", Now: beforeExpiry}).MCPServers) == 1,
+		"owner, expired and expiring-before filters honor attestation dates")
+	_, badAnn := c.Annotate([]string{"mcp:missing"}, catalog.Annotation{Expires: "2027-01-01", Now: annNow})
+	check(badAnn != nil, "annotate rejects unknown entry IDs atomically")
+
+	// AgentIR case manifest importer.
+	air := catalog.New()
+	airStats, airErr := catalog.ImportBytes(air, []byte(agentirFixture), "agentir", "manifest.json", "2026-12-18T00:00:00Z")
+	airAgent := catalog.Agent{}
+	for _, a := range air.Agents {
+		if a.ID == "agent:agentir/claude" {
+			airAgent = a
+		}
+	}
+	check(airErr == nil && airStats.AgentsAdded == 1 && airAgent.Kind == "coding-agent" && airAgent.Harness == "claude" && airAgent.Source == "agentir" && len(air.Agents) == 1,
+		"AgentIR case manifest import creates one coding-agent per harness (claude, 2 artifacts)")
+
+	// Read-only HTTP handler (in-memory httptest recorder; no sockets opened).
+	h := server.NewHandler(c, version, "")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/entries?owner=platform-sec", nil))
+	var apiResp struct {
+		Counts struct {
+			MCPServers int `json:"mcp_servers"`
+			Total      int `json:"total"`
+		} `json:"counts"`
+	}
+	apiOK := rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &apiResp) == nil && apiResp.Counts.MCPServers == 1 && apiResp.Counts.Total == 1
+	recHTML := httptest.NewRecorder()
+	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
+	htmlOK := recHTML.Code == http.StatusOK && strings.Contains(recHTML.Body.String(), "Agent Catalog") && strings.Contains(recHTML.Header().Get("Content-Security-Policy"), "default-src 'none'")
+	check(apiOK && htmlOK, "read-only HTTP handler serves /api/entries filters and offline HTML page with CSP")
+
 	status := "OK"
 	if !ok {
 		status = "FAILED"
@@ -201,5 +282,3 @@ func hasObservation(obs []catalog.Observation, source string) bool {
 	}
 	return false
 }
-
-var _ = json.Marshal
