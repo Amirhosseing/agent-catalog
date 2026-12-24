@@ -457,24 +457,39 @@ func importAIG(c *Catalog, data []byte, path, now string) (MergeStats, error) {
 	}
 	// Tools (exposes edges from MCPServer) and agent -> mcp (uses edges).
 	for _, e := range snap.Edges {
-		fromNode := nodeByID[e.From]
-		toNode := nodeByID[e.To]
+		fromNode, fromOK := nodeByID[e.From]
+		toNode, toOK := nodeByID[e.To]
+		if !fromOK || !toOK {
+			// Edge references a node that is not present in the snapshot: skip it
+			// rather than indexing node 0 (which silently mis-attributes the edge
+			// or panics when the snapshot has no nodes at all).
+			continue
+		}
 		from, to := snap.Nodes[fromNode], snap.Nodes[toNode]
 		if e.Type == "exposes" && from.Type == "MCPServer" && to.Type == "Tool" {
-			mcpID := mcpIDs[e.From]
+			mcpID, ok := mcpIDs[e.From]
+			if !ok || mcpID == "" {
+				continue
+			}
 			_, mst := c.MergeMCPServer(MCPServer{ID: mcpID, Source: "aig", Tools: []Tool{{Name: shortToolName(to.Name)}}})
-			st.ToolsAdded += mst.ToolsAdded
+			if mst != nil {
+				st.ToolsAdded += mst.ToolsAdded
+			}
 		}
 		if e.Type == "uses" && from.Type == "Agent" && to.Type == "MCPServer" {
 			if aid, ok := agentIDs[e.From]; ok && mcpIDs[e.To] != "" {
 				_, ast := c.MergeAgent(Agent{ID: aid, Source: "aig", MCPServers: []string{mcpIDs[e.To]}})
-				st.AgentsUpdated += ast.AgentsUpdated
+				if ast != nil {
+					st.AgentsUpdated += ast.AgentsUpdated
+				}
 			}
 		}
 		if e.Type == "uses" && from.Type == "MCPServer" && to.Type == "Agent" {
 			if aid, ok := agentIDs[e.To]; ok && mcpIDs[e.From] != "" {
 				_, ast := c.MergeAgent(Agent{ID: aid, Source: "aig", MCPServers: []string{mcpIDs[e.From]}})
-				st.AgentsUpdated += ast.AgentsUpdated
+				if ast != nil {
+					st.AgentsUpdated += ast.AgentsUpdated
+				}
 			}
 		}
 	}
