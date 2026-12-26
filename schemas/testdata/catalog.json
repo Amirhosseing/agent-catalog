@@ -1,0 +1,298 @@
+{
+  "schema": "agent-catalog/v1",
+  "generated_at": "2026-12-22T00:00:00Z",
+  "updated_at": "2026-12-22T00:00:00Z",
+  "sources": [
+    {
+      "kind": "agent-preflight",
+      "path": "examples/agent-preflight-report.json",
+      "imported_at": "2026-12-22T00:00:00Z",
+      "sha256": "a1576f9ff293433bba80676703b2e1209158aa3a41201e29fae858355303eeba"
+    },
+    {
+      "kind": "agentir",
+      "path": "examples/agentir-manifest.json",
+      "imported_at": "2026-12-22T00:00:00Z",
+      "sha256": "d52740df009f0ea99116e6c176bbd9af4e35c781adbca0a1f5d33139237c1649"
+    },
+    {
+      "kind": "aig",
+      "path": "examples/aig-snapshot.json",
+      "imported_at": "2026-12-22T00:00:00Z",
+      "sha256": "b188481cfe3d7d8e0e5ad77fe6aec8399c7a33e1726e080fc424664722e32c94"
+    },
+    {
+      "kind": "mcpmap",
+      "path": "examples/mcpmap-inventory.json",
+      "imported_at": "2026-12-22T00:00:00Z",
+      "sha256": "2f618c3160d66a2d2f5ec780a46b2ee8db8ea0b0967fc5558527eea7aac66ecb"
+    }
+  ],
+  "agents": [
+    {
+      "id": "agent:agentir/claude",
+      "name": "claude (agentir)",
+      "kind": "coding-agent",
+      "harness": "claude",
+      "source": "agentir",
+      "attributes": {
+        "agentir_artifacts": 2,
+        "agentir_case_created_at": "2026-12-18T00:00:00Z",
+        "agentir_categories": [
+          "session",
+          "settings"
+        ],
+        "agentir_tool": "agentir"
+      },
+      "first_seen": "2026-12-18T00:00:00Z",
+      "last_seen": "2026-12-18T00:05:00Z",
+      "observations": [
+        {
+          "source": "agentir",
+          "ref": "agentir-manifest.json",
+          "first_seen": "2026-12-18T00:00:00Z",
+          "last_seen": "2026-12-18T00:05:00Z"
+        }
+      ]
+    },
+    {
+      "id": "agent:agentir/codex",
+      "name": "codex (agentir)",
+      "kind": "coding-agent",
+      "harness": "codex",
+      "source": "agentir",
+      "attributes": {
+        "agentir_artifacts": 1,
+        "agentir_case_created_at": "2026-12-18T00:00:00Z",
+        "agentir_categories": [
+          "session"
+        ],
+        "agentir_tool": "agentir"
+      },
+      "first_seen": "2026-12-18T00:06:00Z",
+      "last_seen": "2026-12-18T00:06:00Z",
+      "observations": [
+        {
+          "source": "agentir",
+          "ref": "agentir-manifest.json",
+          "first_seen": "2026-12-18T00:00:00Z",
+          "last_seen": "2026-12-18T00:06:00Z"
+        }
+      ]
+    },
+    {
+      "id": "agent:https://agent.example.test/.well-known/agent-card.json",
+      "name": "release-agent (agent.example.test)",
+      "kind": "a2a",
+      "provider": "mcpmap",
+      "environment": "prod",
+      "url": "https://agent.example.test/.well-known/agent-card.json",
+      "internet_exposed": true,
+      "source": "mcpmap",
+      "mcp_servers": [
+        "mcp:https://mcp.example.test/mcp"
+      ],
+      "skills": [
+        "skill:release-agent/deploy"
+      ],
+      "attributes": {
+        "aig_id": "agent:platform",
+        "description": "Release helper agent",
+        "mcpmap_engagement": "ACME-2026-12",
+        "mcpmap_kind": "a2a",
+        "mcpmap_state": "reachable",
+        "security_requirements": null,
+        "security_schemes": null
+      },
+      "first_seen": "2026-12-22T00:00:00Z",
+      "last_seen": "2026-12-22T00:00:00Z",
+      "observations": [
+        {
+          "source": "aig",
+          "ref": "aig-snapshot.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        },
+        {
+          "source": "mcpmap",
+          "ref": "ACME-2026-12",
+          "url": "https://agent.example.test/.well-known/agent-card.json",
+          "state": "reachable",
+          "engagement": "ACME-2026-12",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "agent:release-agent",
+      "name": "release-agent",
+      "kind": "coding-agent",
+      "harness": "claude-code",
+      "source": "agent-preflight",
+      "mcp_servers": [
+        "mcp:local-lint"
+      ],
+      "skills": [
+        "skill:release-agent/release-notes"
+      ],
+      "findings": [
+        {
+          "source": "agent-preflight",
+          "rule_id": "mcp/remote-plain-http",
+          "severity": "medium",
+          "title": "Remote MCP over plain HTTP",
+          "id": "mcp/remote-plain-http"
+        }
+      ],
+      "attributes": {
+        "target": "/home/dev/release-agent"
+      },
+      "observations": [
+        {
+          "source": "agent-preflight",
+          "ref": "agent-preflight-report.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "mcp_servers": [
+    {
+      "id": "mcp:https://mcp.example.test/mcp",
+      "name": "docs (mcp.example.test)",
+      "transport": "streamable",
+      "url": "https://mcp.example.test/mcp",
+      "auth": "unauthenticated",
+      "owner": "platform-sec",
+      "provider": "mcp",
+      "environment": "prod",
+      "state": "reachable",
+      "internet_exposed": true,
+      "server_name": "docs",
+      "server_version": "1.2.3",
+      "protocol_version": "2025-06-18",
+      "tools": [
+        {
+          "name": "run_shell",
+          "description": "Execute a shell command",
+          "destructive_hint": true
+        },
+        {
+          "name": "search_docs",
+          "description": "Search documentation",
+          "read_only_hint": true
+        }
+      ],
+      "source": "mcpmap",
+      "attributes": {
+        "aig_id": "mcp:docs",
+        "aig_sensitivity": "",
+        "capabilities": null,
+        "mcpmap_engagement": "ACME-2026-12",
+        "mcpmap_kind": "mcp",
+        "mcpmap_state": "reachable"
+      },
+      "attestation": {
+        "owner": "platform-sec",
+        "expires": "2026-12-31",
+        "note": "annual review",
+        "updated_at": "2026-12-22T00:00:00Z"
+      },
+      "first_seen": "2026-12-22T00:00:00Z",
+      "last_seen": "2026-12-22T00:00:00Z",
+      "observations": [
+        {
+          "source": "aig",
+          "ref": "aig-snapshot.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        },
+        {
+          "source": "mcpmap",
+          "ref": "ACME-2026-12",
+          "url": "https://mcp.example.test/mcp",
+          "state": "reachable",
+          "engagement": "ACME-2026-12",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "mcp:local-lint",
+      "name": "local-lint",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "lint-mcp"
+      ],
+      "harness": "claude-code",
+      "owner_agent": "release-agent",
+      "findings": [
+        {
+          "source": "agent-preflight",
+          "rule_id": "mcp/remote-plain-http",
+          "severity": "medium",
+          "title": "Remote MCP over plain HTTP",
+          "id": "mcp/remote-plain-http"
+        }
+      ],
+      "source": "agent-preflight",
+      "observations": [
+        {
+          "source": "agent-preflight",
+          "ref": "agent-preflight-report.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "skill:release-agent/deploy",
+      "name": "deploy",
+      "description": "Deploy a release",
+      "kind": "a2a",
+      "owner": "release-agent",
+      "provider": "mcpmap",
+      "agent_id": "agent:https://agent.example.test/.well-known/agent-card.json",
+      "agent_name": "release-agent",
+      "tags": [
+        "release"
+      ],
+      "source": "mcpmap",
+      "observations": [
+        {
+          "source": "mcpmap",
+          "ref": "ACME-2026-12",
+          "url": "https://agent.example.test/.well-known/agent-card.json",
+          "state": "reachable",
+          "engagement": "ACME-2026-12",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "skill:release-agent/release-notes",
+      "name": "release-notes",
+      "kind": "skill",
+      "owner": "release-agent",
+      "agent_id": "agent:release-agent",
+      "agent_name": "release-agent",
+      "source": "agent-preflight",
+      "observations": [
+        {
+          "source": "agent-preflight",
+          "ref": "agent-preflight-report.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}
