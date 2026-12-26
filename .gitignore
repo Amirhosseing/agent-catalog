@@ -4,6 +4,8 @@
 *.exe
 *.test
 *.out
+__pycache__/
+*.pyc
 
 # Real catalogs and generated artifacts must never be committed
 /catalog.json

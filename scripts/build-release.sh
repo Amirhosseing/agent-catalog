@@ -5,14 +5,14 @@ NAME="agent-catalog"
 PKG="./cmd/agent-catalog"
 VERSION_PKG="github.com/Amirhosseing/agent-catalog/internal/version"
 
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 VERSION="${VERSION#v}"
 COMMIT="${COMMIT:-unknown}"
 COMMIT="${COMMIT:0:7}"
 DATE="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
 mkdir -p dist
-rm -f dist/*.tar.gz dist/*.zip dist/checksums.txt
+rm -f dist/*.tar.gz dist/*.zip dist/*.cdx.json dist/*.sigstore.json dist/checksums.txt
 
 for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
   os="${target%/*}"
