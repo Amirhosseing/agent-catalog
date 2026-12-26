@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/Amirhosseing/agent-catalog/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/agent-catalog/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Amirhosseing/agent-catalog)](https://github.com/Amirhosseing/agent-catalog/releases)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Amirhosseing/agent-catalog/badge)](https://scorecard.dev/viewer/?uri=github.com/Amirhosseing/agent-catalog)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#limits-and-roadmap)
@@ -83,6 +84,44 @@ agent-preflight check -path . -out json > preflight-report.json
 
 agent-catalog import --catalog catalog.json mcpmap-inventory.json aig-snapshot.json preflight-report.json
 ```
+
+---
+
+## Verifying releases
+
+Every release from **v0.2.1** onward ships, for each of the five platform archives
+(`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`):
+
+- the archive (`agent-catalog_<version>_<os>_<arch>.tar.gz` or `.zip`),
+- a CycloneDX 1.5 SBOM listing every file in the archive with its SHA-256 and size
+  (`<archive basename>.cdx.json`, for example `agent-catalog_0.2.1_linux_amd64.cdx.json`),
+- a keyless Sigstore cosign bundle (`<archive>.sigstore.json`),
+- `checksums.txt` covering all archives and SBOMs (plus `checksums.txt.sigstore.json`).
+
+All of them carry GitHub build-provenance attestations and keyless cosign signatures made by the
+release workflow. Download the release assets into one directory, then verify:
+
+```sh
+# 1. Checksums (covers archives and *.cdx.json SBOMs)
+sha256sum -c checksums.txt --ignore-missing
+
+# 2. Build provenance (downloads the attestation from GitHub; needs the gh CLI)
+gh attestation verify <archive> --repo Amirhosseing/agent-catalog
+
+# 3. Cosign keyless signature (replace <tag> with the release tag, e.g. v0.2.1)
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/agent-catalog/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+The same checks are applied to every `*.cdx.json`, to `checksums.txt` and to the other archives.
+The release workflow runs `gh attestation verify` and `cosign verify-blob` for every artifact
+before anything is published, so a failed check blocks the release.
+
+Supply-chain checks run in CI: **CodeQL** (Go static analysis, `.github/workflows/codeql.yml`) on
+pushes, pull requests and a weekly schedule, and **OpenSSF Scorecard**
+(`.github/workflows/scorecard.yml`), whose results are published to the Scorecard API and the
+GitHub code-scanning dashboard.
 
 ---
 
@@ -324,7 +363,9 @@ Re-importing identical artifacts yields an **empty diff** and no duplicate entri
 }
 ```
 
-Catalog files are strict JSON (unknown top-level fields rejected on load), written atomically (temp file + rename), and sorted deterministically by ID. `attestation` is an optional additive field on agents, MCP servers and skills; catalogs written by v0.1.0 load unchanged.
+Catalog files are strict JSON (unknown fields rejected on load at every level), written atomically (temp file + rename), and sorted deterministically by ID. `attestation` is an optional additive field on agents, MCP servers and skills; catalogs written by v0.1.0 load unchanged.
+
+The document format is published as JSON Schema draft 2020-12 in [`schemas/agent-catalog.v1.schema.json`](schemas/agent-catalog.v1.schema.json) (schema id `agent-catalog/v1`; see [`schemas/README.md`](schemas/README.md) for the compatibility policy and the example fixture). It describes catalog files and `export --out json` output; `go test ./...` validates a freshly built catalog and a committed fixture against it, so schema drift fails CI. Changes within `agent-catalog/v1` are additive only; consumers should ignore unknown properties.
 
 ## Limits and roadmap
 
@@ -368,11 +409,15 @@ internal/catalog/             # model, annotations/attestations, deterministic s
 internal/server/              # read-only HTTP handler + embedded offline HTML page
 internal/sign/                # Ed25519 keygen, detached signing/verification, sibling artifact schemas
 internal/selftest/            # offline doctor fixtures and checks
+internal/schemacheck/         # stdlib-only JSON Schema validator + catalog schema tests
+schemas/                      # published agent-catalog/v1 JSON Schema, README and testdata fixture
 examples/                     # synthetic MCPMap inventory, AIG snapshot, agent-preflight report and AgentIR manifest
 scripts/build-release.sh      # cross-platform release archive builder
+scripts/make-sbom.py          # CycloneDX 1.5 SBOM generator + checksums writer for release archives
+.github/workflows/            # ci (Linux/Windows/macOS-Intel), CodeQL, OpenSSF Scorecard, release (SBOM + attest + cosign)
 ```
 
-Tests use temporary directories and synthetic fixtures only; no network calls or real data. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Tests use temporary directories and synthetic fixtures only; no network calls or real data. `go test ./...` includes schema validation (`internal/schemacheck`) of a freshly built catalog and the committed fixture. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ---
 

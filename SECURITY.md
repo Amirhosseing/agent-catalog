@@ -10,6 +10,22 @@
 
 Agent Catalog is alpha software. Fixes are applied to the latest release and `main`.
 
+## Release verification
+
+Releases from v0.2.1 onward publish, for each platform archive: the archive itself, a CycloneDX 1.5 SBOM (`<archive>.cdx.json`), a keyless Sigstore cosign signature bundle (`<archive>.sigstore.json`) and `checksums.txt` (plus its own cosign bundle). Archives, SBOMs and `checksums.txt` carry GitHub build-provenance attestations, and the release workflow verifies every artifact's provenance and signature before publishing.
+
+To verify downloaded assets:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+gh attestation verify <archive> --repo Amirhosseing/agent-catalog
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/agent-catalog/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+See README "Verifying releases" for details. CodeQL and OpenSSF Scorecard run on `main`; the catalog JSON Schema (`schemas/agent-catalog.v1.schema.json`) is validated in `go test ./...`. Supply-chain flaws in workflows, the release scripts (`scripts/build-release.sh`, `scripts/make-sbom.py`), action pins or the schema/release verification path are in scope.
+
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for security vulnerabilities.

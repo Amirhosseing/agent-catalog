@@ -27,6 +27,18 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
 `doctor` imports synthetic MCPMap inventory, AIG snapshot and agent-preflight report fixtures into a temp catalog and checks 22 assertions (counts, cross-linking/merge, filters, determinism, idempotent re-import, Ed25519 sign/verify and tamper rejection, annotations/expiry filters, AgentIR import and the read-only HTTP handler).
 
+`go test ./...` also runs `internal/schemacheck`: it validates `schemas/testdata/catalog.json` and a freshly built catalog from `examples/` against the published `schemas/agent-catalog.v1.schema.json`, and checks that malformed documents are rejected. If you change catalog JSON fields in `internal/catalog/model.go`, update the schema (additive `agent-catalog/v1` changes only; see `schemas/README.md`) and the tests.
+
+Release tooling: `scripts/build-release.sh` builds the five platform archives and `scripts/make-sbom.py --dist dist --tool "Agent Catalog" --version <semver>` generates the CycloneDX 1.5 SBOMs and rewrites `checksums.txt`. Check a local build with:
+
+```sh
+bash scripts/build-release.sh
+python3 scripts/make-sbom.py --dist dist --tool "Agent Catalog" --version 0.2.1
+python3 -m py_compile scripts/make-sbom.py
+```
+
+The release workflow then attests provenance, signs with keyless cosign, verifies signatures/attestations, and only then publishes the GitHub Release. Workflow actions must stay pinned to full commit SHAs. CI also runs CodeQL (`.github/workflows/codeql.yml`) and OpenSSF Scorecard (`.github/workflows/scorecard.yml`).
+
 ## Repository layout
 
 | Path | Purpose |
@@ -36,8 +48,11 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 | `internal/server/` | Read-only HTTP handler, JSON API and embedded offline HTML page |
 | `internal/sign/` | Ed25519 keygen, detached signing/verification, sibling artifact signature schemas |
 | `internal/selftest/` | Offline doctor self-test |
+| `internal/schemacheck/` | Stdlib-only JSON Schema validator and catalog schema tests |
+| `schemas/` | Published `agent-catalog/v1` JSON Schema, README and testdata fixture |
 | `examples/` | Synthetic source artifacts used by docs, tests and CI demo |
-| `scripts/build-release.sh` | Cross-platform release archives + checksums |
+| `scripts/build-release.sh` | Cross-platform release archives |
+| `scripts/make-sbom.py` | CycloneDX 1.5 SBOMs for release archives + `checksums.txt` |
 
 ## Adding an importer
 

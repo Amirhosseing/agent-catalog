@@ -4,10 +4,6 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 
 ## [Unreleased]
 
-### Changed
-
-- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/agent-catalog` (applies to releases tagged after this change).
-
 ### Planned
 
 - Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM).
@@ -15,6 +11,32 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 - Key rotation/revocation guidance, signed attestations and multi-signature policies.
 - Richer skill schema (inputs/outputs, risk hints) and cross-catalog federation.
 - Server ergonomics: optional live reload and TLS termination guidance.
+
+## [0.2.1] - 2026-12-26
+
+### Added
+
+- **Release supply chain**:
+  - `scripts/make-sbom.py` (stdlib only) generates a deterministic CycloneDX 1.5 SBOM for every release archive (`dist/<archive>.cdx.json`, e.g. `agent-catalog_0.2.1_linux_amd64.cdx.json`) with per-file SHA-256, size, archive and path properties, and rewrites `checksums.txt` to cover archives and SBOMs.
+  - Keyless cosign signing of every archive, SBOM and `checksums.txt` (`<artifact>.sigstore.json` bundles) plus GitHub build-provenance attestations (`actions/attest-build-provenance`, keyless OIDC) covering archives, SBOMs and checksums.
+  - The release workflow verifies provenance (`gh attestation verify`) and cosign signatures (`cosign verify-blob` with the release workflow identity and GitHub OIDC issuer) for every artifact before publishing; README documents the verification commands.
+- **Published JSON Schema** for `agent-catalog/v1` at `schemas/agent-catalog.v1.schema.json` (JSON Schema draft 2020-12; `$id` under `schemas/`), with `schemas/README.md` (compatibility policy: additive fields, consumers ignore unknown properties) and a deterministic fixture `schemas/testdata/catalog.json` generated from the offline examples.
+  - `internal/schemacheck`, a stdlib-only schema validator and tests run by `go test ./...`: validates the committed fixture, a freshly built catalog from `examples/`, and rejects malformed documents (schema id, required fields, unknown properties, enums/patterns/types).
+- **CodeQL and OpenSSF Scorecard workflows** (`.github/workflows/codeql.yml`, `.github/workflows/scorecard.yml`), all actions pinned to verified commit SHAs; Scorecard results are published and uploaded as SARIF.
+- **CI reliability**: the macOS matrix job now uses `macos-15-intel` (one macOS job, `fail-fast: false`), workflow-level concurrency cancels superseded runs (`ci-${{ github.ref }}`), and every job has a `timeout-minutes` (20; 30 for the demo job).
+- README/SECURITY/CONTRIBUTING documentation for release verification, the published schema and the SBOM/signing scripts.
+
+### Fixed
+
+- AIG snapshot import no longer panics or mis-attributes edges that reference missing nodes: `importAIG` previously looked up `nodeByID[e.From]`/`nodeByID[e.To]` without the comma-ok form, so a missing endpoint resolved to node index 0 (an edge with no nodes panicked with `index out of range`, and a dangling `exposes` edge whose node 0 was an `MCPServer` dereferenced a nil `*MergeStats`). Edges with absent endpoints are now skipped and `MergeStats` pointers are guarded; regression test in `internal/catalog/aig_edges_test.go`.
+- `TestServeCLIEndToEnd` no longer flakes on slow Windows runners: idle HTTP connections are closed before shutdown and the wait for the serve command to exit has headroom over the 5s graceful-shutdown timeout.
+
+### Changed
+
+- Version bumped to `0.2.1` (CLI default, `scripts/build-release.sh` default).
+- Release workflow now attests and signs releases as described above; build-provenance attestation is active for releases tagged v0.2.1 and later. Verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/agent-catalog` and `cosign verify-blob` (see README "Verifying releases").
+- `scripts/build-release.sh` removes stale `*.cdx.json` and `*.sigstore.json` bundles before rebuilding so local rebuilds stay clean.
+- README, SECURITY.md and CONTRIBUTING.md document release SBOMs/signatures/attestations, the published schema and that `go test ./...` includes schema validation.
 
 ## [0.2.0] - 2026-12-22
 
@@ -82,6 +104,7 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 - No live collection; artifacts must be produced by sibling tools first.
 - URL identity is normalized only for case and trailing slashes.
 
-[Unreleased]: https://github.com/Amirhosseing/agent-catalog/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Amirhosseing/agent-catalog/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Amirhosseing/agent-catalog/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Amirhosseing/agent-catalog/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Amirhosseing/agent-catalog/releases/tag/v0.1.0
