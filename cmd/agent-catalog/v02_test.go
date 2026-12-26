@@ -648,13 +648,16 @@ func TestServeCLIEndToEnd(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Agent Catalog") || !strings.Contains(string(body), "local-lint") || strings.Contains(string(body), "<script") {
 		t.Errorf("index status=%d body prefix=%s", resp.StatusCode, string(body[:min(len(body), 200)]))
 	}
+	client.CloseIdleConnections()
 	cancel()
 	select {
 	case code := <-codeCh:
 		if code != 0 {
 			t.Fatalf("serve exit code = %d stderr=%s", code, errBuf.String())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
+		// Graceful Shutdown itself may wait up to 5s for an in-flight request;
+		// leave generous headroom for slow Windows CI runners.
 		t.Fatal("serve did not stop after context cancellation")
 	}
 	if !strings.Contains(out.String(), "serving read-only catalog") || !strings.Contains(out.String(), "auth: none (loopback)") {
@@ -696,13 +699,14 @@ func TestServeCLIEndToEnd(t *testing.T) {
 	if !strings.Contains(string(body), `"mcp_servers": 2`) {
 		t.Errorf("authenticated stats body = %s", body)
 	}
+	client.CloseIdleConnections()
 	cancel2()
 	select {
 	case code := <-codeCh2:
 		if code != 0 {
 			t.Fatalf("token serve exit code = %d stderr=%s", code, err2.String())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("token serve did not stop")
 	}
 	if !strings.Contains(out2.String(), "auth: bearer token") {
