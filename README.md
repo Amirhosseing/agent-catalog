@@ -19,6 +19,31 @@ No cloud credentials and no execution of imported content. Imports and queries n
 
 ---
 
+## Installation
+
+```sh
+# Homebrew (macOS and Linux; this repository doubles as a tap)
+brew tap Amirhosseing/agent-catalog https://github.com/Amirhosseing/agent-catalog
+brew install agent-catalog
+```
+
+```powershell
+# Scoop (Windows)
+scoop bucket add agent-catalog https://github.com/Amirhosseing/agent-catalog
+scoop install agent-catalog
+```
+
+```sh
+# Go toolchain (Go 1.27.5+, zero third-party dependencies)
+go install github.com/Amirhosseing/agent-catalog/cmd/agent-catalog@latest
+```
+
+Prebuilt archives for Linux, macOS and Windows are attached to every [release](https://github.com/Amirhosseing/agent-catalog/releases); see [Verifying releases](#verifying-releases) for checksums, SBOMs, provenance and cosign signatures.
+
+The Homebrew formula lives at [`Formula/agent-catalog.rb`](Formula/agent-catalog.rb), the Scoop manifest at [`bucket/agent-catalog.json`](bucket/agent-catalog.json), and the winget singleton manifest at [`packaging/winget/Amirhosseing.AgentCatalog.yaml`](packaging/winget/Amirhosseing.AgentCatalog.yaml) (`Amirhosseing.AgentCatalog`, x64 zip with a portable nested installer for `agent-catalog.exe`). `scripts/update_packaging.py` refreshes all three from the release `checksums.txt`; the release workflow commits that update to `main` after publishing. **Winget submission is manual**: the manifest is kept current here, but publishing it to the community `microsoft/winget-pkgs` catalog requires a maintainer to run `wingetcreate submit packaging/winget/Amirhosseing.AgentCatalog.yaml` (or open a manifest PR), so `winget install Amirhosseing.AgentCatalog` becomes available only after that submission.
+
+---
+
 ## Quick start
 
 Requires Go **1.27.5+** and has **zero third-party dependencies**.
@@ -412,8 +437,12 @@ internal/selftest/            # offline doctor fixtures and checks
 internal/schemacheck/         # stdlib-only JSON Schema validator + catalog schema tests
 schemas/                      # published agent-catalog/v1 JSON Schema, README and testdata fixture
 examples/                     # synthetic MCPMap inventory, AIG snapshot, agent-preflight report and AgentIR manifest
+Formula/agent-catalog.rb      # Homebrew formula (tap: Amirhosseing/agent-catalog)
+bucket/agent-catalog.json     # Scoop manifest (bucket: Amirhosseing/agent-catalog)
+packaging/winget/             # winget singleton manifest (Amirhosseing.AgentCatalog; submission is manual)
 scripts/build-release.sh      # cross-platform release archive builder
 scripts/make-sbom.py          # CycloneDX 1.5 SBOM generator + checksums writer for release archives
+scripts/update_packaging.py   # refresh Formula/bucket/winget version, URLs and SHA-256 from checksums.txt
 .github/workflows/            # ci (Linux/Windows/macOS-Intel), CodeQL, OpenSSF Scorecard, release (SBOM + attest + cosign)
 ```
 

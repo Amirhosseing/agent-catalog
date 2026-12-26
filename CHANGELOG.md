@@ -4,6 +4,12 @@ All notable changes to Agent Catalog are documented here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- **Packaging manifests** for the current release (`0.2.1`) are now maintained in-repo: Homebrew formula `Formula/agent-catalog.rb` (class `AgentCatalog`, tap `Amirhosseing/agent-catalog`, macOS/Linux amd64+arm64 tarballs), Scoop manifest `bucket/agent-catalog.json` (Windows x64 zip with `extract_dir`), and winget singleton manifest `packaging/winget/Amirhosseing.AgentCatalog.yaml` (v1.6.0, `Amirhosseing.AgentCatalog`, zip with portable nested installer); all URLs/SHA-256 values come from the published v0.2.1 `checksums.txt`.
+- `scripts/update_packaging.py --version X.Y.Z --checksums PATH [--repo DIR]` deterministically (and idempotently) rewrites version, URLs and hashes in the three manifests; the release workflow runs it after publishing a release and commits any changes to `main` as `github-actions[bot]` (fetch/rebase/push). Winget submission to `microsoft/winget-pkgs` remains a manual maintainer step.
+- README installation section documents `brew tap`/`brew install`, `scoop bucket add`/`scoop install`, `go install ...@latest`, the manifest locations, and the manual winget submission.
+
 ### Planned
 
 - Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM).

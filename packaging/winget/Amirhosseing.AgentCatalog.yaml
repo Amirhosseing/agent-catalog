@@ -1,0 +1,40 @@
+# Created with wingetcreate. The release workflow refreshes PackageVersion,
+# InstallerUrl and InstallerSha256 from checksums.txt via scripts/update_packaging.py.
+# Submitting the updated manifest to microsoft/winget-pkgs is a manual step.
+PackageIdentifier: Amirhosseing.AgentCatalog
+PackageVersion: 0.2.1
+PackageLocale: en-US
+Publisher: Amirhosseing
+PublisherUrl: https://github.com/Amirhosseing
+PublisherSupportUrl: https://github.com/Amirhosseing/agent-catalog/issues
+PackageName: Agent Catalog
+PackageUrl: https://github.com/Amirhosseing/agent-catalog
+License: Apache-2.0
+LicenseUrl: https://github.com/Amirhosseing/agent-catalog/blob/main/LICENSE
+ShortDescription: Offline, persistent registry for agents, MCP servers and skills
+Description: >-
+  Agent Catalog merges offline artifacts from MCPMap, Agent Identity Graph,
+  agent-preflight and AgentIR into one deterministic, queryable catalog of
+  agents, MCP servers and skills. It supports ownership annotations with
+  expiring attestations, Ed25519 detached signatures and an optional
+  read-only local catalog server.
+Moniker: agent-catalog
+Tags:
+  - security
+  - ai
+  - mcp
+  - agents
+  - inventory
+  - catalog
+ReleaseNotesUrl: https://github.com/Amirhosseing/agent-catalog/releases/latest
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: agent-catalog_0.2.1_windows_amd64/agent-catalog.exe
+        PortableCommandAlias: agent-catalog
+    InstallerUrl: https://github.com/Amirhosseing/agent-catalog/releases/download/v0.2.1/agent-catalog_0.2.1_windows_amd64.zip
+    InstallerSha256: 65f17201e70f85af0fd505687319563de7aae22228c06d82116571a067ddbf2e
+ManifestType: singleton
+ManifestVersion: 1.6.0

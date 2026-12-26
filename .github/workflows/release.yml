@@ -67,3 +67,21 @@ jobs:
             --title "Agent Catalog ${GITHUB_REF_NAME}" \
             --generate-notes \
             --verify-tag
+      - name: Update package manifests
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/update_packaging.py --version "${TAG#v}" --checksums dist/checksums.txt
+          if git diff --quiet -- Formula/agent-catalog.rb bucket/agent-catalog.json packaging/winget/Amirhosseing.AgentCatalog.yaml; then
+            echo "package manifests already up to date"
+            exit 0
+          fi
+          git add Formula/agent-catalog.rb bucket/agent-catalog.json packaging/winget/Amirhosseing.AgentCatalog.yaml
+          git commit -m "chore: update package manifests for ${TAG}"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
