@@ -9,7 +9,7 @@ go build -o bin/agent-catalog ./cmd/agent-catalog
 ./bin/agent-catalog import --catalog catalog.json \
   examples/mcpmap-inventory.json examples/aig-snapshot.json examples/agent-preflight-report.json
 ./bin/agent-catalog stats --catalog catalog.json
-./bin/agent-catalog check --catalog catalog.json
+./bin/agent-catalog check --catalog catalog.json --now 2026-12-22T00:00:00Z --fail-on-expired
 ```
 
 The v0.3.0 doctor run exercises 28 assertions covering AI-BOM import, expiry gating, threshold signatures, rotation, federation and webhook retry behavior. Passing these assertions establishes the included synthetic behavior, not production interoperability or external adoption.
