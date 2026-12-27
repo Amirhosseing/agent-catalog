@@ -76,6 +76,13 @@ jobs:
           DAYS: ${{ steps.settings.outputs.days }}
         run: |
           set -euo pipefail
+          if [ ! -f "$CATALOG" ]; then
+            echo "::notice::catalog file '${CATALOG}' is not committed in this repository; set the CATALOG_PATH repository variable to enable this gate"
+            echo "code=0" >> "$GITHUB_OUTPUT"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
           set +e
           ./bin/agent-catalog check --catalog "$CATALOG" --expiring-within "$DAYS" --out text --fail-on-expired | tee expiry-report.txt
           code=${PIPESTATUS[0]}
@@ -89,6 +96,7 @@ jobs:
 
       - name: Webhook notification (optional; only when CATALOG_WEBHOOK_URL is configured)
         id: notify
+        if: steps.check.outputs.present == 'true'
         env:
           CATALOG: ${{ steps.settings.outputs.catalog }}
           DAYS: ${{ steps.settings.outputs.days }}
