@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Amirhosseing/agent-catalog/internal/catalog"
+	"github.com/Amirhosseing/agent-catalog/internal/notify"
 	"github.com/Amirhosseing/agent-catalog/internal/selftest"
 	"github.com/Amirhosseing/agent-catalog/internal/server"
 	"github.com/Amirhosseing/agent-catalog/internal/sign"
@@ -29,8 +32,9 @@ import (
 const usageText = `agent-catalog — offline registry of agents, MCP servers and skills
 
 Usage:
-  agent-catalog import --catalog FILE [--kind auto|mcpmap|aig|agent-preflight|agentir]
-                       [--verify-key FILE] [--require-signature] [--now RFC3339] <file...>
+  agent-catalog import --catalog FILE [--kind auto|mcpmap|aig|agent-preflight|agentir|cyclonedx|catalog]
+                       [--verify-key FILE ...] [--threshold N] [--require-signature]
+                       [--label NAME] [--now RFC3339] <file...>
   agent-catalog list   --catalog FILE [--kind agent|mcp|skill] [--text Q] [--source S] [--owner O]
                        [--environment E] [--state STATE] [--tag T] [--severity SEV] [--exposed]
                        [--expired] [--expiring-before YYYY-MM-DD] [--now RFC3339]
@@ -42,10 +46,20 @@ Usage:
   agent-catalog diff   <old-catalog.json> <new-catalog.json> [--out text|json|markdown]
   agent-catalog annotate --catalog FILE <id...> [--owner NAME] [--expires YYYY-MM-DD]
                        [--note TEXT] [--clear] [--clear-expiry] [--now RFC3339]
+  agent-catalog check  --catalog FILE [--expiring-within DAYS] [--fail-on-expired]
+                       [--now RFC3339] [--out text|json]
+  agent-catalog notify --catalog FILE --webhook-url URL [--expiring-before DAYS]
+                       [--token-file FILE] [--dry-run] [--fail-on-expired] [--stats]
+                       [--now RFC3339] [--timeout DURATION] [--attempts N]
+  agent-catalog merge  --catalog FILE [--source OTHER.json ...] [--label NAME] [--now RFC3339]
+  agent-catalog federate --catalog FILE --source OTHER.json [--source OTHER2.json ...]
+                       [--label NAME] [--now RFC3339]
   agent-catalog serve  --catalog FILE [--listen 127.0.0.1:8090] [--token-file FILE]
   agent-catalog keygen [--private agent-catalog-private.pem] [--public agent-catalog-public.pem]
-  agent-catalog sign   --key PRIVATE.pem [--output FILE] [--now RFC3339] <file>
-  agent-catalog verify --public-key PUBLIC.pem [--sig FILE] [--json] <file>
+  agent-catalog sign   --key PRIVATE.pem [--key PRIVATE2.pem ...] [--output FILE] [--now RFC3339] <file>
+  agent-catalog verify --public-key PUBLIC.pem [--public-key PUBLIC2.pem ...] [--threshold N]
+                       [--sig FILE] [--json] <file>
+  agent-catalog rotate --old-key OLD.pem --new-key NEW.pem [--now RFC3339] <file...>
   agent-catalog doctor                            Offline self-test with synthetic fixtures
   agent-catalog version [--json]
   agent-catalog help
@@ -53,16 +67,23 @@ Usage:
 Notes:
   * Imports are offline and read-only; they never execute anything from the
     input artifacts. Network access is never used, except the optional
-    read-only HTTP server started explicitly by "serve" (loopback by default).
+    read-only HTTP server started explicitly by "serve" (loopback by default)
+    and webhook delivery started explicitly by "notify --webhook-url".
   * MCPMap inventories (mcpmap.inventory/v1), AIG snapshots
-    (agent-identity-graph/v1), agent-preflight JSON reports and AgentIR case
-    manifests (agentir.case/v1) are auto-detected.
+    (agent-identity-graph/v1), agent-preflight JSON reports, AgentIR case
+    manifests (agentir.case/v1), CycloneDX 1.5/1.6 AI-BOMs (bomFormat
+    "CycloneDX") and other agent-catalog/v1 catalogs are auto-detected.
   * Entries merge deterministically by identity: external MCP servers and A2A
     agents by URL, local MCP servers by name/command, skills by owner+name.
   * Catalog JSON schema: agent-catalog/v1. Default catalog file: catalog.json.
-  * Signatures are detached Ed25519 sidecars (<file>.sig, schema
-    agent-catalog.signature/v1). "verify" also accepts mcpmap, agentir and
-    agent-identity-graph source artifact signatures with a pinned public key.
+  * Signatures are detached Ed25519 sidecars: single <file>.sig
+    (agent-catalog.signature/v1) or multi-signature bundles <file>.sig.json
+    (agent-catalog.signatures/v1). "verify" accepts repeated --public-key with
+    an M-of-N --threshold and also verifies mcpmap, agentir and
+    agent-identity-graph source artifact signatures with pinned public keys.
+  * "check" exits 2 when expired attestations are found and --fail-on-expired
+    is set; "notify" exits 2 the same way after delivering (or printing) the
+    payload.
 `
 
 const defaultCatalogFile = "catalog.json"
@@ -113,6 +134,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdSign(args[1:], stdout, stderr)
 	case "verify":
 		return cmdVerify(args[1:], stdout, stderr)
+	case "rotate":
+		return cmdRotate(args[1:], stdout, stderr)
+	case "check":
+		return cmdCheck(args[1:], stdout, stderr)
+	case "notify":
+		return cmdNotify(args[1:], stdout, stderr)
+	case "merge", "federate":
+		return cmdMerge(args[1:], stdout, stderr)
 	case "doctor":
 		res, err := selftest.Run(version.Version)
 		if err != nil {
@@ -204,13 +233,36 @@ func loadCatalog(path string, mustExist bool) (*catalog.Catalog, error) {
 	return catalog.LoadOrNew(path)
 }
 
+// repeatable collects a repeatable string flag in order.
+type repeatable []string
+
+func (r *repeatable) String() string { return strings.Join(*r, ",") }
+func (r *repeatable) Set(v string) error {
+	*r = append(*r, v)
+	return nil
+}
+
+// nonEmpty returns the trimmed non-empty values of a repeatable flag.
+func (r repeatable) nonEmpty() []string {
+	var out []string
+	for _, v := range r {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func cmdImport(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("import")
 	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file (created if missing)")
-	kind := fs.String("kind", "auto", "artifact kind: auto | mcpmap | aig | agent-preflight | agentir")
+	kind := fs.String("kind", "auto", "artifact kind: auto | mcpmap | aig | agent-preflight | agentir | cyclonedx | catalog")
 	now := fs.String("now", "", "fixed RFC3339 timestamp for provenance fields")
-	verifyKey := fs.String("verify-key", "", "verify each artifact's detached <file>.sig with this Ed25519 public key PEM")
+	var verifyKeys repeatable
+	fs.Var(&verifyKeys, "verify-key", "verify each artifact's signature with this Ed25519 public key PEM (repeatable; <file>.sig.json bundle or <file>.sig sidecar)")
+	threshold := fs.Int("threshold", 0, "with --verify-key: required number of valid signatures (default: all supplied keys)")
 	requireSig := fs.Bool("require-signature", false, "fail when an imported artifact has no detached signature (requires --verify-key)")
+	label := fs.String("label", "", "federation label for imported agent-catalog/v1 catalog files (default: file basename)")
 	if code, done := parse(fs, args, stderr); done {
 		return code
 	}
@@ -218,8 +270,20 @@ func cmdImport(args []string, stdout, stderr io.Writer) int {
 	if len(files) == 0 {
 		return fail(stderr, fmt.Errorf("import requires at least one artifact file"))
 	}
-	if *requireSig && strings.TrimSpace(*verifyKey) == "" {
+	keys := verifyKeys.nonEmpty()
+	if *requireSig && len(keys) == 0 {
 		return fail(stderr, fmt.Errorf("--require-signature requires --verify-key FILE"))
+	}
+	if len(keys) == 0 && *threshold != 0 {
+		return fail(stderr, fmt.Errorf("--threshold requires at least one --verify-key FILE"))
+	}
+	if len(keys) > 0 {
+		if *threshold < 0 {
+			return fail(stderr, fmt.Errorf("invalid --threshold %d: must be >= 1", *threshold))
+		}
+		if *threshold > len(keys) {
+			return fail(stderr, fmt.Errorf("invalid --threshold %d: exceeds the number of --verify-key values (%d)", *threshold, len(keys)))
+		}
 	}
 	ts := strings.TrimSpace(*now)
 	if ts == "" {
@@ -233,21 +297,41 @@ func cmdImport(args []string, stdout, stderr io.Writer) int {
 	}
 	// Verify all artifacts before importing any so a bad signature leaves the
 	// catalog untouched.
-	if key := strings.TrimSpace(*verifyKey); key != "" {
+	if len(keys) > 0 {
 		for _, f := range files {
-			sig, verified, err := sign.VerifySourceFile(f, key, *requireSig)
+			res, verified, err := sign.VerifySourceFileThreshold(f, keys, *threshold, *requireSig)
 			if err != nil {
 				return fail(stderr, fmt.Errorf("%s: %w", f, err))
 			}
 			if verified {
-				fmt.Fprintf(stdout, "verified %s: schema=%s key_id=%s sha256=%s\n", f, sig.Schema, sig.KeyID, sig.SHA256)
+				fmt.Fprintf(stdout, "verified %s: schema=%s key_id=%s threshold=%d/%d sha256=%s\n", f, res.Schema, res.KeyID, res.Required, res.KeysSupplied, res.SHA256)
 			} else {
-				fmt.Fprintf(stderr, "warning: %s has no detached signature (%s); importing unverified\n", f, sign.SignaturePath(f))
+				fmt.Fprintf(stderr, "warning: %s has no detached signature (%s or %s); importing unverified\n", f, sign.SignaturePath(f), sign.BundlePath(f))
 			}
 		}
 	}
 	var total catalog.MergeStats
 	for _, f := range files {
+		// Catalog files (agent-catalog/v1) are federated instead of parsed as a
+		// source artifact, so labels and federated_from provenance are applied.
+		if isCatalogFile(f, *kind) {
+			st, err := catalog.FederateFile(c, f, *label, ts)
+			if err != nil {
+				return fail(stderr, fmt.Errorf("%s: %w", f, err))
+			}
+			total.AgentsAdded += st.AgentsAdded
+			total.AgentsUpdated += st.AgentsUpdated
+			total.MCPAdded += st.MCPAdded
+			total.MCPUpdated += st.MCPUpdated
+			total.SkillsAdded += st.SkillsAdded
+			total.SkillsUpdated += st.SkillsUpdated
+			total.FindingsAdded += st.FindingsAdded
+			total.ToolsAdded += st.ToolsAdded
+			total.SourcesRecorded += st.SourcesRecorded
+			fmt.Fprintf(stdout, "%s: kind=catalog (federated) agents +%d/~%d mcp +%d/~%d skills +%d/~%d tools +%d findings +%d\n",
+				f, st.AgentsAdded, st.AgentsUpdated, st.MCPAdded, st.MCPUpdated, st.SkillsAdded, st.SkillsUpdated, st.ToolsAdded, st.FindingsAdded)
+			continue
+		}
 		k, st, err := catalog.ImportFile(c, f, *kind, ts)
 		if err != nil {
 			return fail(stderr, fmt.Errorf("%s: %w", f, err))
@@ -271,6 +355,25 @@ func cmdImport(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "catalog %s: agents=%d (+%d) mcp_servers=%d (+%d) skills=%d (+%d) findings +%d tools +%d\n",
 		*catalogPath, sum.Agents, total.AgentsAdded, sum.MCPServers, total.MCPAdded, sum.Skills, total.SkillsAdded, total.FindingsAdded, total.ToolsAdded)
 	return 0
+}
+
+// isCatalogFile reports whether path should be federated rather than imported
+// as a source artifact: either --kind forced "catalog", or the content is
+// auto-detected as an agent-catalog/v1 document. Unreadable or non-JSON files
+// return false so the regular importer reports the error.
+func isCatalogFile(path, kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "catalog" {
+		return true
+	}
+	if k != "" && k != "auto" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return catalog.DetectKind(data) == "catalog"
 }
 
 func cmdList(args []string, stdout, stderr io.Writer) int {
@@ -744,9 +847,10 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 
 func cmdSign(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("sign")
-	key := fs.String("key", "", "Ed25519 private key PEM path (required)")
-	output := fs.String("output", "", "detached signature output path (default <file>.sig)")
-	fs.StringVar(output, "o", "", "detached signature output path (alias for --output)")
+	var keys repeatable
+	fs.Var(&keys, "key", "Ed25519 private key PEM path (required; repeatable: two or more keys write a <file>.sig.json bundle)")
+	output := fs.String("output", "", "signature output path (default <file>.sig for one key, <file>.sig.json for two or more keys)")
+	fs.StringVar(output, "o", "", "signature output path (alias for --output)")
 	nowFlag := fs.String("now", "", "fixed RFC3339 signing time (default now)")
 	if code, done := parse(fs, args, stderr); done {
 		return code
@@ -754,7 +858,8 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() != 1 {
 		return fail(stderr, fmt.Errorf("sign requires exactly one file argument"))
 	}
-	if strings.TrimSpace(*key) == "" {
+	keyPaths := keys.nonEmpty()
+	if len(keyPaths) == 0 {
 		return fail(stderr, fmt.Errorf("--key is required"))
 	}
 	now := time.Now().UTC()
@@ -766,41 +871,351 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 		now = t.UTC()
 	}
 	target := fs.Arg(0)
-	sigPath := *output
-	if sigPath == "" {
-		sigPath = sign.SignaturePath(target)
+	if len(keyPaths) == 1 {
+		sigPath := *output
+		if sigPath == "" {
+			sigPath = sign.SignaturePath(target)
+		}
+		sig, err := sign.SignFile(target, keyPaths[0], sigPath, now)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintf(stdout, "Signed %s with key %s; signature written to %s (sha256 %s)\n", target, sig.KeyID, sigPath, sig.SHA256)
+		return 0
 	}
-	sig, err := sign.SignFile(target, *key, sigPath, now)
+	bundlePath := *output
+	if bundlePath == "" {
+		bundlePath = sign.BundlePath(target)
+	}
+	bundle, err := sign.SignFileBundle(target, keyPaths, bundlePath, now)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "Signed %s with key %s; signature written to %s (sha256 %s)\n", target, sig.KeyID, sigPath, sig.SHA256)
+	ids := make([]string, 0, len(bundle.Signatures))
+	for _, s := range bundle.Signatures {
+		ids = append(ids, s.KeyID)
+	}
+	fmt.Fprintf(stdout, "Signed %s with %d keys (%s); signature bundle written to %s (schema %s, sha256 %s)\n",
+		target, len(bundle.Signatures), strings.Join(ids, ", "), bundlePath, bundle.Schema, bundle.SHA256)
 	return 0
 }
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("verify")
-	pubKey := fs.String("public-key", "", "Ed25519 public key PEM path (required)")
-	sigPath := fs.String("sig", "", "detached signature path (default <file>.sig)")
-	asJSON := fs.Bool("json", false, "emit signature metadata as JSON")
+	var pubKeys repeatable
+	fs.Var(&pubKeys, "public-key", "Ed25519 public key PEM path (required; repeatable for multi-signature verification)")
+	threshold := fs.Int("threshold", 0, "required number of valid signatures (default: all supplied --public-key values)")
+	sigPath := fs.String("sig", "", "signature path (default: <file>.sig.json bundle if present, else <file>.sig)")
+	asJSON := fs.Bool("json", false, "emit verification metadata as JSON")
 	if code, done := parse(fs, args, stderr); done {
 		return code
 	}
 	if fs.NArg() != 1 {
 		return fail(stderr, fmt.Errorf("verify requires exactly one file argument"))
 	}
-	if strings.TrimSpace(*pubKey) == "" {
+	keys := pubKeys.nonEmpty()
+	if len(keys) == 0 {
 		return fail(stderr, fmt.Errorf("--public-key is required"))
 	}
+	if *threshold < 0 || (*threshold > 0 && *threshold > len(keys)) {
+		return fail(stderr, fmt.Errorf("invalid --threshold %d: must be between 1 and the number of --public-key values (%d)", *threshold, len(keys)))
+	}
 	target := fs.Arg(0)
-	sig, err := sign.VerifyFile(target, *pubKey, *sigPath)
+	res, err := sign.VerifyThresholdFile(target, keys, *sigPath, *threshold)
 	if err != nil {
 		return fail(stderr, err)
 	}
 	if *asJSON {
-		return printJSON(stdout, sig, stderr)
+		return printJSON(stdout, res, stderr)
 	}
-	fmt.Fprintf(stdout, "OK: signature verified for %s (schema %s, key_id %s, algorithm %s, signed_at %s, sha256 %s)\n",
-		target, sig.Schema, sig.KeyID, sig.Algorithm, firstNonEmpty(sig.SignedAt, "-"), sig.SHA256)
+	fmt.Fprintf(stdout, "OK: signature verified for %s (schema %s, key_id %s, algorithm %s, signed_at %s, sha256 %s, threshold %d-of-%d, verified %d)\n",
+		target, res.Schema, res.KeyID, res.Algorithm, firstNonEmpty(res.SignedAt, "-"), res.SHA256, res.Required, res.KeysSupplied, len(res.VerifiedKeyIDs))
+	return 0
+}
+
+func cmdRotate(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("rotate")
+	oldKey := fs.String("old-key", "", "current Ed25519 private key PEM used to verify the existing signature (required)")
+	newKey := fs.String("new-key", "", "replacement Ed25519 private key PEM used to re-sign (required)")
+	nowFlag := fs.String("now", "", "fixed RFC3339 signing time (default now)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	files := fs.Args()
+	if len(files) == 0 {
+		return fail(stderr, fmt.Errorf("rotate requires at least one signed file"))
+	}
+	if strings.TrimSpace(*oldKey) == "" || strings.TrimSpace(*newKey) == "" {
+		return fail(stderr, fmt.Errorf("rotate requires --old-key OLD.pem and --new-key NEW.pem"))
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(*nowFlag) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*nowFlag))
+		if err != nil {
+			return fail(stderr, fmt.Errorf("invalid --now %q (want RFC3339): %w", *nowFlag, err))
+		}
+		now = t.UTC()
+	}
+	bundles, err := sign.RotateFiles(files, *oldKey, *newKey, now)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	for i, f := range files {
+		b := bundles[i]
+		ids := make([]string, 0, len(b.Signatures))
+		for _, s := range b.Signatures {
+			ids = append(ids, s.KeyID)
+		}
+		fmt.Fprintf(stdout, "Rotated %s: re-signed with %s; bundle %s lists %d signature(s) [%s] (sha256 %s)\n",
+			f, firstSignatureKeyID(b, *newKey), sign.BundlePath(f), len(b.Signatures), strings.Join(ids, ", "), b.SHA256)
+	}
+	return 0
+}
+
+// firstSignatureKeyID is a small helper for rotate output; it returns the key
+// ID recorded for the newest signature when available.
+func firstSignatureKeyID(b sign.SignatureBundle, newKeyPath string) string {
+	priv, err := sign.LoadPrivateKey(newKeyPath)
+	if err != nil {
+		return "unknown"
+	}
+	return sign.KeyID(priv.Public().(ed25519.PublicKey))
+}
+
+// cmdCheck is the CI expiry gate: it reports expired and soon-expiring
+// attestations and exits 2 when expired entries exist and --fail-on-expired is
+// set (1 on usage/IO errors).
+func cmdCheck(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("check")
+	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file")
+	expiringWithin := fs.Int("expiring-within", 0, "also report attestations expiring within DAYS days (0 = only expired)")
+	failOnExpired := fs.Bool("fail-on-expired", false, "exit 2 when any attestation is expired")
+	nowFlag := fs.String("now", "", "fixed RFC3339 reference time (default now)")
+	outFmt := fs.String("out", "text", "output format: text | json")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(stderr, fmt.Errorf("check takes no positional arguments (got %q)", fs.Arg(0)))
+	}
+	if *expiringWithin < 0 {
+		return fail(stderr, fmt.Errorf("invalid --expiring-within %d: must be >= 0", *expiringWithin))
+	}
+	now, err := parseNowFlag(*nowFlag)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	c, err := catalog.Load(*catalogPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	cutoff := ""
+	if *expiringWithin > 0 {
+		cutoff = catalog.ExpiringDate(now, *expiringWithin)
+	}
+	rep, err := c.ExpiryAt(now, cutoff)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	switch strings.ToLower(strings.TrimSpace(*outFmt)) {
+	case "text":
+		fmt.Fprint(stdout, renderExpiryText(rep))
+	case "json":
+		if code := printJSON(stdout, rep, stderr); code != 0 {
+			return code
+		}
+	default:
+		return fail(stderr, fmt.Errorf("invalid --out %q (want text or json)", *outFmt))
+	}
+	if *failOnExpired && rep.ExpiredCount > 0 {
+		return 2
+	}
+	return 0
+}
+
+// parseNowFlag parses an optional --now RFC3339 flag (empty = current UTC time).
+func parseNowFlag(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Now().UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid --now %q (want RFC3339): %w", raw, err)
+	}
+	return t.UTC(), nil
+}
+
+// renderExpiryText renders an ExpiryReport as deterministic text lines.
+func renderExpiryText(rep catalog.ExpiryReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "expiry check: today=%s", rep.Today)
+	if rep.ExpiringBefore != "" {
+		fmt.Fprintf(&b, " expiring_before=%s", rep.ExpiringBefore)
+	}
+	fmt.Fprintf(&b, " expired=%d expiring=%d valid=%d total=%d\n", rep.ExpiredCount, rep.ExpiringCount, rep.ValidCount, rep.Total)
+	for _, e := range rep.Expired {
+		fmt.Fprintf(&b, "  EXPIRED  %s %s expires=%s days_left=%d owner=%s\n", e.Kind, e.ID, e.Expires, e.DaysLeft, firstNonEmpty(e.Owner, "-"))
+	}
+	for _, e := range rep.Expiring {
+		fmt.Fprintf(&b, "  EXPIRING %s %s expires=%s days_left=%d owner=%s\n", e.Kind, e.ID, e.Expires, e.DaysLeft, firstNonEmpty(e.Owner, "-"))
+	}
+	return b.String()
+}
+
+// cmdNotify posts an attestation expiry summary to a generic webhook.
+func cmdNotify(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("notify")
+	catalogPath := fs.String("catalog", defaultCatalogFile, "catalog JSON file")
+	webhookURL := fs.String("webhook-url", "", "generic webhook URL to POST the JSON summary to (http/https; required)")
+	expiringBefore := fs.Int("expiring-before", 7, "also report attestations expiring within DAYS days (0 = only expired)")
+	includeStats := fs.Bool("stats", true, "include the full catalog stats summary in the payload (--stats=false to omit)")
+	tokenFile := fs.String("token-file", "", "file containing a bearer token sent as Authorization: Bearer (never logged)")
+	dryRun := fs.Bool("dry-run", false, "print the JSON payload instead of sending it")
+	failOnExpired := fs.Bool("fail-on-expired", false, "exit 2 after delivering when any attestation is expired")
+	nowFlag := fs.String("now", "", "fixed RFC3339 reference time (default now)")
+	timeout := fs.Duration("timeout", notify.DefaultTimeout, "per-attempt HTTP timeout")
+	attempts := fs.Int("attempts", notify.DefaultAttempts, "total delivery attempts on transient failures (1-10)")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(stderr, fmt.Errorf("notify takes no positional arguments (got %q)", fs.Arg(0)))
+	}
+	if *expiringBefore < 0 {
+		return fail(stderr, fmt.Errorf("invalid --expiring-before %d: must be >= 0 days", *expiringBefore))
+	}
+	if *attempts < 1 || *attempts > 10 {
+		return fail(stderr, fmt.Errorf("invalid --attempts %d: must be between 1 and 10", *attempts))
+	}
+	if *timeout <= 0 {
+		return fail(stderr, fmt.Errorf("invalid --timeout %s: must be positive", *timeout))
+	}
+	now, err := parseNowFlag(*nowFlag)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	url := strings.TrimSpace(*webhookURL)
+	if url == "" {
+		return fail(stderr, fmt.Errorf("--webhook-url URL is required"))
+	}
+	if err := notify.ValidateURL(url); err != nil {
+		return fail(stderr, err)
+	}
+	token := ""
+	if path := strings.TrimSpace(*tokenFile); path != "" {
+		token, err = notify.ReadTokenFile(path)
+		if err != nil {
+			return fail(stderr, err)
+		}
+	}
+	c, err := catalog.Load(*catalogPath)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	c.Normalize()
+	cutoff := ""
+	if *expiringBefore > 0 {
+		cutoff = catalog.ExpiringDate(now, *expiringBefore)
+	}
+	rep, err := c.ExpiryAt(now, cutoff)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	summary := c.SummaryAt(now)
+	payload := notify.BuildPayload(version.Version, rep, summary, *includeStats)
+	if *dryRun {
+		b, err := json.MarshalIndent(payload, "", "  ")
+		if err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintln(stdout, string(b))
+		if *failOnExpired && rep.ExpiredCount > 0 {
+			return 2
+		}
+		return 0
+	}
+	res, err := notify.Post(context.Background(), notify.Options{
+		URL: url, Token: token, Timeout: *timeout, Attempts: *attempts,
+	}, payload)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "notified %s: HTTP %d after %d attempt(s) (expired=%d expiring=%d status=%s)\n",
+		redactURL(url), res.StatusCode, res.Attempts, rep.ExpiredCount, rep.ExpiringCount, payload.Status)
+	if *failOnExpired && rep.ExpiredCount > 0 {
+		return 2
+	}
+	return 0
+}
+
+// redactURL drops userinfo, query and fragment from a URL before printing it.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(invalid-url)"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+// cmdMerge / cmdFederate merges one or more other agent-catalog/v1 catalogs
+// into the target catalog.
+func cmdMerge(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("merge")
+	catalogPath := fs.String("catalog", defaultCatalogFile, "target catalog JSON file (created if missing)")
+	var sources repeatable
+	fs.Var(&sources, "source", "another agent-catalog/v1 catalog to merge (repeatable)")
+	label := fs.String("label", "", "federation label recorded in provenance (default: each source basename)")
+	now := fs.String("now", "", "fixed RFC3339 timestamp for provenance fields")
+	if code, done := parse(fs, args, stderr); done {
+		return code
+	}
+	srcs := sources.nonEmpty()
+	// Positional arguments are accepted as additional source catalogs.
+	for _, a := range fs.Args() {
+		if s := strings.TrimSpace(a); s != "" {
+			srcs = append(srcs, s)
+		}
+	}
+	if len(srcs) == 0 {
+		return fail(stderr, fmt.Errorf("merge requires at least one --source OTHER.json (or positional catalog path)"))
+	}
+	ts := strings.TrimSpace(*now)
+	if ts == "" {
+		ts = time.Now().UTC().Format(time.RFC3339)
+	} else if _, err := time.Parse(time.RFC3339, ts); err != nil {
+		return fail(stderr, fmt.Errorf("invalid --now %q: %w", *now, err))
+	}
+	c, err := loadCatalog(*catalogPath, false)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	var total catalog.MergeStats
+	for _, src := range srcs {
+		st, err := catalog.FederateFile(c, src, *label, ts)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("%s: %w", src, err))
+		}
+		total.AgentsAdded += st.AgentsAdded
+		total.AgentsUpdated += st.AgentsUpdated
+		total.MCPAdded += st.MCPAdded
+		total.MCPUpdated += st.MCPUpdated
+		total.SkillsAdded += st.SkillsAdded
+		total.SkillsUpdated += st.SkillsUpdated
+		total.FindingsAdded += st.FindingsAdded
+		total.ToolsAdded += st.ToolsAdded
+		total.SourcesRecorded += st.SourcesRecorded
+		fmt.Fprintf(stdout, "%s: federated agents +%d/~%d mcp +%d/~%d skills +%d/~%d tools +%d findings +%d\n",
+			src, st.AgentsAdded, st.AgentsUpdated, st.MCPAdded, st.MCPUpdated, st.SkillsAdded, st.SkillsUpdated, st.ToolsAdded, st.FindingsAdded)
+	}
+	if err := catalog.Save(c, *catalogPath); err != nil {
+		return fail(stderr, err)
+	}
+	sum := c.Summary()
+	fmt.Fprintf(stdout, "catalog %s: agents=%d (+%d) mcp_servers=%d (+%d) skills=%d (+%d) findings +%d tools +%d\n",
+		*catalogPath, sum.Agents, total.AgentsAdded, sum.MCPServers, total.MCPAdded, sum.Skills, total.SkillsAdded, total.FindingsAdded, total.ToolsAdded)
 	return 0
 }

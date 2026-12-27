@@ -173,22 +173,68 @@ func mergeAgent(dst *Agent, src Agent) *MergeStats {
 	if len(dst.Observations) > beforeO {
 		st.AgentsUpdated++
 	}
-	if src.Attributes != nil {
-		if dst.Attributes == nil {
-			dst.Attributes = map[string]any{}
-		}
-		for k, v := range src.Attributes {
-			if v == nil {
-				continue
-			}
-			if _, exists := dst.Attributes[k]; !exists {
-				dst.Attributes[k] = v
-				st.AgentsUpdated++
-			}
-		}
+	mergeAttrs(&dst.Attributes, src.Attributes, &st.AgentsUpdated)
+	if dst.Attestation == nil && src.Attestation != nil {
+		att := *src.Attestation
+		dst.Attestation = &att
+		st.AgentsUpdated++
 	}
 	dst.FirstSeen, dst.LastSeen = mergeTime(firstNonEmpty(dst.FirstSeen, dst.LastSeen), firstNonEmpty(src.LastSeen, src.FirstSeen))
 	return st
+}
+
+// mergeAttrs fills missing attributes and unions the federated_from list.
+// Existing attributes always win, so re-imports and re-federation are
+// idempotent; federated_from is the only list merged across sources.
+func mergeAttrs(dst *map[string]any, src map[string]any, changed *int) {
+	if src == nil {
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]any{}
+	}
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		existing, exists := (*dst)[k]
+		if !exists {
+			(*dst)[k] = v
+			*changed++
+			continue
+		}
+		if k == "federated_from" {
+			before := uniqueSorted(labelsOf(existing))
+			merged := append([]string{}, before...)
+			for _, l := range labelsOf(v) {
+				merged = appendLabel(merged, l)
+			}
+			if len(merged) > len(before) {
+				(*dst)[k] = merged
+				*changed++
+			}
+		}
+	}
+}
+
+func labelsOf(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		var out []string
+		for _, item := range x {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if x != "" {
+			return []string{x}
+		}
+	}
+	return nil
 }
 
 func (a *Agent) AgentsUpdatedField(n *int) { *n++ }
@@ -271,19 +317,11 @@ func mergeMCP(dst *MCPServer, src MCPServer) *MergeStats {
 	if len(dst.Observations) > beforeO {
 		st.MCPUpdated++
 	}
-	if src.Attributes != nil {
-		if dst.Attributes == nil {
-			dst.Attributes = map[string]any{}
-		}
-		for k, v := range src.Attributes {
-			if v == nil {
-				continue
-			}
-			if _, exists := dst.Attributes[k]; !exists {
-				dst.Attributes[k] = v
-				st.MCPUpdated++
-			}
-		}
+	mergeAttrs(&dst.Attributes, src.Attributes, &st.MCPUpdated)
+	if dst.Attestation == nil && src.Attestation != nil {
+		att := *src.Attestation
+		dst.Attestation = &att
+		st.MCPUpdated++
 	}
 	dst.FirstSeen, dst.LastSeen = mergeTime(firstNonEmpty(dst.FirstSeen, dst.LastSeen), firstNonEmpty(src.LastSeen, src.FirstSeen))
 	return st
@@ -336,19 +374,11 @@ func mergeSkill(dst *Skill, src Skill) *MergeStats {
 	if len(dst.Observations) > beforeO {
 		st.SkillsUpdated++
 	}
-	if src.Attributes != nil {
-		if dst.Attributes == nil {
-			dst.Attributes = map[string]any{}
-		}
-		for k, v := range src.Attributes {
-			if v == nil {
-				continue
-			}
-			if _, exists := dst.Attributes[k]; !exists {
-				dst.Attributes[k] = v
-				st.SkillsUpdated++
-			}
-		}
+	mergeAttrs(&dst.Attributes, src.Attributes, &st.SkillsUpdated)
+	if dst.Attestation == nil && src.Attestation != nil {
+		att := *src.Attestation
+		dst.Attestation = &att
+		st.SkillsUpdated++
 	}
 	return st
 }

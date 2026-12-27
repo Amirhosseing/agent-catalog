@@ -4,6 +4,7 @@
 package selftest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Amirhosseing/agent-catalog/internal/catalog"
+	"github.com/Amirhosseing/agent-catalog/internal/notify"
 	"github.com/Amirhosseing/agent-catalog/internal/server"
 	"github.com/Amirhosseing/agent-catalog/internal/sign"
 )
@@ -67,6 +69,22 @@ const (
   "files": [
     {"id": "EV-0001", "original_path": "/home/dev/.claude/settings.json", "evidence_path": "home/.claude/settings.json", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 10, "harness": "claude", "category": "settings", "collected_at": "2026-12-18T00:00:00Z"},
     {"id": "EV-0002", "original_path": "/home/dev/.claude/session.jsonl", "evidence_path": "home/.claude/session.jsonl", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size": 20, "harness": "claude", "category": "session", "collected_at": "2026-12-18T00:00:00Z"}
+  ]
+}`
+	aiBOMFixture = `{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000001",
+  "version": 1,
+  "metadata": {"component": {"type": "application", "bom-ref": "root", "name": "doctor-platform", "version": "1.0"}},
+  "components": [
+    {"type": "application", "bom-ref": "app-docs-mcp", "name": "docs-mcp", "version": "1.2.3",
+     "hashes": [{"alg": "SHA-256", "content": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"}],
+     "properties": [{"name": "cdx:ai:mcp", "value": "true"}, {"name": "cdx:ai:endpoint", "value": "https://mcp.example.test/mcp"}]},
+    {"type": "application", "bom-ref": "app-support-bot", "name": "support-bot", "version": "0.3.0",
+     "properties": [{"name": "cdx:ai:agent", "value": "true"}, {"name": "agentsec:owner", "value": "support-eng"}]},
+    {"type": "machine-learning-model", "bom-ref": "model-fraud", "name": "fraud-classifier", "version": "1.4.0",
+     "supplier": {"name": "Example AI Vendor"}}
   ]
 }`
 )
@@ -252,6 +270,91 @@ func Run(version string) (Result, error) {
 	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
 	htmlOK := recHTML.Code == http.StatusOK && strings.Contains(recHTML.Body.String(), "Agent Catalog") && strings.Contains(recHTML.Header().Get("Content-Security-Policy"), "default-src 'none'")
 	check(apiOK && htmlOK, "read-only HTTP handler serves /api/entries filters and offline HTML page with CSP")
+
+	// CycloneDX AI-BOM importer: one MCP server (merged into docs by URL), one
+	// agent and one machine-learning-model skill; idempotent re-import.
+	bomCat := catalog.New()
+	bomStats, bomErr := catalog.ImportBytes(bomCat, []byte(aiBOMFixture), "cyclonedx", "ai-bom.cdx.json", "2026-12-18T00:00:00Z")
+	var bomSkill catalog.Skill
+	for _, s := range bomCat.Skills {
+		if s.ID == "skill:example-ai-vendor/fraud-classifier" {
+			bomSkill = s
+		}
+	}
+	check(bomErr == nil && bomStats.MCPAdded == 1 && bomStats.AgentsAdded == 1 && bomStats.SkillsAdded == 1 &&
+		bomSkill.Kind == "model" && bomSkill.Attributes["cdx_supplier"] == "Example AI Vendor" && len(bomCat.MCPServers) == 1 && bomCat.MCPServers[0].ID == docs.ID,
+		"CycloneDX 1.6 AI-BOM import maps mcp/agent/model components with supplier/hash attributes")
+
+	// Expiry report and check gate: 1 expired (deploy skill on 2027-01-01) and
+	// 1 expiring in a 10-day window (docs MCP expires 2026-12-31).
+	checkRep, checkErr := c.ExpiryAt(afterExpiry, catalog.ExpiringDate(afterExpiry, 10))
+	check(checkErr == nil && checkRep.ExpiredCount == 1 && checkRep.ExpiringCount == 0 && checkRep.ValidCount == 0,
+		"expiry report classifies expired vs valid attestations relative to a reference date")
+
+	// Multi-signature bundles, M-of-N threshold verification and key rotation.
+	privB := filepath.Join(dir, "keys", "private-b.pem")
+	pubB := filepath.Join(dir, "keys", "public-b.pem")
+	keyIDB, kerrB := sign.GenerateKeypair(privB, pubB)
+	privC := filepath.Join(dir, "keys", "private-c.pem")
+	pubC := filepath.Join(dir, "keys", "public-c.pem")
+	_, kerrC := sign.GenerateKeypair(privC, pubC)
+	multiFile := filepath.Join(dir, "multi-export.json")
+	_ = os.WriteFile(multiFile, b1, 0o644)
+	bundle, berr := sign.SignFileBundle(multiFile, []string{priv, privB}, "", fixed)
+	_, verr2 := sign.VerifyThresholdFile(multiFile, []string{pub, pubB, pubC}, "", 2)
+	_, verr3 := sign.VerifyThresholdFile(multiFile, []string{pub, pubB, pubC}, "", 3)
+	check(kerrB == nil && kerrC == nil && berr == nil && len(bundle.Signatures) == 2 && bundle.Schema == sign.BundleSchema && verr2 == nil && verr3 != nil,
+		"2-of-3 multi-signature bundle verifies with threshold 2 and fails closed at threshold 3")
+
+	rotFile := filepath.Join(dir, "rotate-me.json")
+	_ = os.WriteFile(rotFile, b1, 0o644)
+	_, rerr1 := sign.SignFile(rotFile, priv, "", fixed)
+	rotBundle, rerr2 := sign.RotateFile(rotFile, priv, privB, fixed)
+	_, rerr3 := sign.VerifyThresholdFile(rotFile, []string{pubB}, "", 0)
+	_, rerr4 := sign.VerifyThresholdFile(rotFile, []string{pub}, "", 0)
+	check(rerr1 == nil && rerr2 == nil && rerr3 == nil && rerr4 != nil && len(rotBundle.Signatures) == 1 && rotBundle.Signatures[0].KeyID == keyIDB,
+		"key rotation re-signs a sidecar with the new key and the old key no longer verifies")
+
+	// Cross-catalog federation: merge the annotated catalog into a fresh one.
+	fedCat := catalog.New()
+	fedPath := filepath.Join(dir, "federated-source.json")
+	annotatedJSON, _ := catalog.Marshal(c)
+	_ = os.WriteFile(fedPath, annotatedJSON, 0o644)
+	fedStats, ferr := catalog.FederateFile(fedCat, fedPath, "doctor", fixed.Format(time.RFC3339))
+	var fedDocs catalog.MCPServer
+	for _, m := range fedCat.MCPServers {
+		if m.ID == docs.ID {
+			fedDocs = m
+		}
+	}
+	from, _ := fedDocs.Attributes["federated_from"].([]string)
+	check(ferr == nil && fedStats.MCPAdded == len(c.MCPServers) && fedStats.AgentsAdded == len(c.Agents) && fedStats.SkillsAdded == len(c.Skills) &&
+		len(from) == 1 && from[0] == "doctor" && fedDocs.Attestation != nil && fedDocs.Attestation.Expires == "2026-12-31",
+		"catalog federation merges entries with federated_from labels and carries attestations")
+
+	// Webhook notification payload (in-memory httptest server on loopback).
+	webhookOK := false
+	var webhookPayload notify.Payload
+	webhookCalls := 0
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookCalls++
+		if webhookCalls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		webhookOK = r.Method == http.MethodPost && r.Header.Get("Authorization") == "Bearer doctor-token" && r.Header.Get("Content-Type") == "application/json"
+		_ = json.NewDecoder(r.Body).Decode(&webhookPayload)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hookSrv.Close()
+	hookRep, _ := c.ExpiryAt(afterExpiry, catalog.ExpiringDate(afterExpiry, 10))
+	hookRes, hookErr := notify.Post(context.Background(), notify.Options{
+		URL: hookSrv.URL, Token: "doctor-token", Attempts: 2, Backoff: time.Millisecond, Timeout: 2 * time.Second,
+		Sleep: func(time.Duration) {},
+	}, notify.BuildPayload(version, hookRep, c.SummaryAt(afterExpiry), true))
+	check(hookErr == nil && hookRes.Delivered && hookRes.Attempts == 2 && webhookOK && webhookPayload.Schema == notify.PayloadSchema &&
+		webhookPayload.ExpiredCount == 1 && webhookPayload.Stats != nil && webhookPayload.Stats.Expired == 1,
+		"webhook notify retries a 503, sends bearer auth, and posts the expiry payload with stats")
 
 	status := "OK"
 	if !ok {

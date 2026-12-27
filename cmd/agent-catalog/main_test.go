@@ -37,7 +37,7 @@ func TestMetaAndDoctor(t *testing.T) {
 	if code, out, _ := runCLI(t, "help"); code != 0 || !strings.Contains(out, "import --catalog") {
 		t.Errorf("help: code=%d", code)
 	}
-	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "agent-catalog 0.2.1") {
+	if code, out, _ := runCLI(t, "version"); code != 0 || !strings.Contains(out, "agent-catalog 0.3.0") {
 		t.Errorf("version: code=%d out=%q", code, out)
 	}
 	code, out, _ := runCLI(t, "version", "--json")
@@ -56,6 +56,13 @@ func TestMetaAndDoctor(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor missing %q", want)
 		}
+	}
+	// The doctor self-test has 28 assertions (22 from v0.2 plus 6 Track C checks).
+	if n := strings.Count(out, "  PASS  "); n != 28 {
+		t.Errorf("doctor PASS count = %d, want 28", n)
+	}
+	if strings.Contains(out, "  FAIL  ") {
+		t.Errorf("doctor reported a failing assertion:\n%s", out)
 	}
 }
 

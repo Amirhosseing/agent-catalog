@@ -1,0 +1,138 @@
+name: catalog-expiry
+
+# Scheduled attestation-expiry gate for a committed catalog.
+#
+# This example workflow checks a catalog file for expired (and soon-expiring)
+# attestations on a schedule and on demand. It never pushes changes and never
+# writes to the repository.
+#
+# To receive webhook alerts, add a repository secret named CATALOG_WEBHOOK_URL
+# (the webhook endpoint) and optionally CATALOG_WEBHOOK_TOKEN (sent as
+# "Authorization: Bearer <token>"; never echoed in logs). When the URL secret is
+# not configured, the job runs the offline `check` gate only.
+#
+# The catalog path defaults to catalog.json; override it with the CATALOG_PATH
+# repository variable (Settings -> Variables), or point it at the path your
+# repository commits (for example catalog/agent-catalog.json).
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      expiring_within:
+        description: "Days ahead to include in the expiring window"
+        required: false
+        default: "14"
+      fail_on_expired:
+        description: "Fail the job (exit 2) when expired attestations exist"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-expiry-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  expiry:
+    name: catalog attestation expiry check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Build agent-catalog
+        run: go build -o bin/agent-catalog ./cmd/agent-catalog
+
+      - name: Resolve catalog path, window and gate mode
+        id: settings
+        env:
+          CATALOG_PATH: ${{ vars.CATALOG_PATH }}
+          INPUT_DAYS: ${{ inputs.expiring_within }}
+          INPUT_FAIL: ${{ github.event_name == 'workflow_dispatch' && inputs.fail_on_expired || 'true' }}
+        run: |
+          set -euo pipefail
+          catalog="${CATALOG_PATH:-catalog.json}"
+          days="${INPUT_DAYS:-14}"
+          fail="true"
+          if [ "${INPUT_FAIL}" = "false" ]; then fail="false"; fi
+          echo "catalog=${catalog}" >> "$GITHUB_OUTPUT"
+          echo "days=${days}" >> "$GITHUB_OUTPUT"
+          echo "fail=${fail}" >> "$GITHUB_OUTPUT"
+          echo "catalog=${catalog} days=${days} fail_on_expired=${fail}"
+
+      - name: Expiry check (offline; writes text and JSON reports)
+        id: check
+        env:
+          CATALOG: ${{ steps.settings.outputs.catalog }}
+          DAYS: ${{ steps.settings.outputs.days }}
+        run: |
+          set -euo pipefail
+          set +e
+          ./bin/agent-catalog check --catalog "$CATALOG" --expiring-within "$DAYS" --out text --fail-on-expired | tee expiry-report.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          ./bin/agent-catalog check --catalog "$CATALOG" --expiring-within "$DAYS" --out json > expiry-report.json || true
+          echo "check exit code: ${code}"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then
+            exit "$code"
+          fi
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+
+      - name: Webhook notification (optional; only when CATALOG_WEBHOOK_URL is configured)
+        id: notify
+        env:
+          CATALOG: ${{ steps.settings.outputs.catalog }}
+          DAYS: ${{ steps.settings.outputs.days }}
+          WEBHOOK_URL: ${{ secrets.CATALOG_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.CATALOG_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_URL}" ]; then
+            echo "CATALOG_WEBHOOK_URL secret is not configured; skipping webhook notification"
+            exit 0
+          fi
+          args=(notify --catalog "$CATALOG" --webhook-url "$WEBHOOK_URL" --expiring-before "$DAYS")
+          if [ -n "${WEBHOOK_TOKEN}" ]; then
+            umask 077
+            printf '%s' "$WEBHOOK_TOKEN" > "$RUNNER_TEMP/catalog-webhook.token"
+            args+=(--token-file "$RUNNER_TEMP/catalog-webhook.token")
+          fi
+          set +e
+          ./bin/agent-catalog "${args[@]}"
+          code=$?
+          set -e
+          rm -f "$RUNNER_TEMP/catalog-webhook.token"
+          if [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+
+      - name: Upload expiry reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog-expiry-report
+          path: |
+            expiry-report.txt
+            expiry-report.json
+          if-no-files-found: ignore
+
+      - name: Enforce expiry gate
+        if: always() && steps.check.outcome == 'success'
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+          FAIL_ON_EXPIRED: ${{ steps.settings.outputs.fail }}
+        run: |
+          if [ "${CODE}" = "2" ] && [ "${FAIL_ON_EXPIRED}" = "true" ]; then
+            echo "::error::expired attestations found in the catalog (see expiry-report.txt)"
+            exit 2
+          fi
+          echo "expiry gate passed (check exit code ${CODE}, fail_on_expired=${FAIL_ON_EXPIRED})"

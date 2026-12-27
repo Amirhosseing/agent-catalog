@@ -34,8 +34,9 @@ type Catalog struct {
 
 // SourceRecord records one imported artifact and its digest.
 type SourceRecord struct {
-	Kind       string `json:"kind"` // mcpmap | aig | agent-preflight
+	Kind       string `json:"kind"` // mcpmap | aig | agent-preflight | agentir | cyclonedx | federated
 	Path       string `json:"path,omitempty"`
+	Label      string `json:"label,omitempty"` // federation label (kind "federated" only)
 	ImportedAt string `json:"imported_at,omitempty"`
 	SHA256     string `json:"sha256,omitempty"`
 }
@@ -284,9 +285,18 @@ type Summary struct {
 	Expired         int            `json:"expired"`
 }
 
-// Summary computes counts by kind and primary source.
+// Summary computes counts by kind and primary source, using the current UTC
+// time to classify expired attestations.
 func (c *Catalog) Summary() Summary {
-	today := time.Now().UTC().Format("2006-01-02")
+	return c.SummaryAt(time.Now())
+}
+
+// SummaryAt is Summary with an explicit reference time for attestation expiry.
+func (c *Catalog) SummaryAt(now time.Time) Summary {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	today := now.UTC().Format("2006-01-02")
 	s := Summary{Agents: len(c.Agents), MCPServers: len(c.MCPServers), Skills: len(c.Skills),
 		AgentsBySource: map[string]int{}, MCPBySource: map[string]int{}, SkillsBySource: map[string]int{}}
 	countAttestation := func(a *Attestation) {

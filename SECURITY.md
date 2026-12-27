@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.2.x | Yes (alpha) |
+| 0.3.x | Yes (alpha) |
+| 0.2.x | No (superseded by 0.3.0) |
 | 0.1.x | No (superseded by 0.2.0) |
 | < 0.1 | No |
 
@@ -24,7 +25,7 @@ cosign verify-blob --bundle <archive>.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
 ```
 
-See README "Verifying releases" for details. CodeQL and OpenSSF Scorecard run on `main`; the catalog JSON Schema (`schemas/agent-catalog.v1.schema.json`) is validated in `go test ./...`. Supply-chain flaws in workflows, the release scripts (`scripts/build-release.sh`, `scripts/make-sbom.py`), action pins or the schema/release verification path are in scope.
+See README "Verifying releases" for details. CodeQL and OpenSSF Scorecard run on `main`; the catalog JSON Schema (`schemas/agent-catalog.v1.schema.json`) is validated in `go test ./...`; `.github/workflows/catalog-expiry.yml` is an example scheduled expiry gate that never writes to the repository. Supply-chain flaws in workflows, the release scripts (`scripts/build-release.sh`, `scripts/make-sbom.py`), action pins or the schema/release verification path are in scope.
 
 ## Reporting a vulnerability
 
@@ -48,10 +49,12 @@ You can expect acknowledgment within a few days and a coordinated disclosure tim
 - Panics, unbounded memory/time or path traversal from crafted JSON/catalog files or HTTP requests.
 - Server issues: binding a non-loopback address without a bearer token, missing/constant-time bearer checks, non-GET/HEAD methods mutating state, XSS/HTML injection in the embedded page, CSP/security-header regressions, external resource loads (CDN/scripts/images) in the HTML page, unbounded request parameters.
 - Signature verification bypasses: accepting tampered files, wrong keys, unknown schemas/algorithms, missing sidecars with `--require-signature`, or importing/writing a catalog after a failed verification; private key file permissions; key overwrite.
+- Multi-signature policy bypasses: accepting a bundle with fewer valid signatures than `--threshold`, counting the same key twice, accepting a single `.sig` sidecar for a threshold above 1, or importing a catalog after a failed threshold check. Rotation issues: re-signing a file whose existing signature does not verify with `--old-key`, carrying over other signers' signatures that no longer match the file digest, writing any sidecar when one file in a multi-file rotation fails, or leaving the stale `.sig` behind.
 - Annotation integrity: unknown IDs or invalid dates partially modifying a catalog, expiry filter boundary errors, annotations silently dropped on re-import.
-- Catalog corruption, non-deterministic output, silent dropping/overwriting of entries during merge/re-import or duplicate IDs.
+- Catalog corruption, non-deterministic output, silent dropping/overwriting of entries during merge/re-import/federation or duplicate IDs; federation losing attestations, provenance labels or observations, or re-federation duplicating entries.
 - Unsafe report/CSV/Markdown/JSON output (for example spreadsheet formula injection in CSV exports from untrusted names, unescaped Markdown cells).
 - Secrets leaked into catalog entries from malformed artifacts in violation of documented mapping.
+- Webhook notification issues (`notify`): leaking `--token-file` contents or URL credentials into stdout/stderr/errors, following redirects to another host, unbounded retries/timeouts, sending requests when `--dry-run` is set, or failing to exit non-zero when `--fail-on-expired` is set and expired entries exist.
 - Supply-chain issues in workflows, release script/action configuration.
 - Scans/imports mutating input artifacts (they must be read-only).
 
@@ -60,8 +63,9 @@ You can expect acknowledgment within a few days and a coordinated disclosure tim
 - False positives/negatives in imported findings from sibling tools (report to that project).
 - Catalog contents reflecting stale/false external observations (catalogs record provenance only).
 - Threat models that assume the operator's signing key or catalog file is already compromised, or that rely on annotations as cryptographic attestations (they are not individually signed).
-- Missing TLS termination in `serve` when deliberately exposed beyond loopback behind an operator-managed proxy; lack of live reload; lack of multi-user roles/key rotation/revocation (documented limitations).
-- Documented limitations (JSON-only store by design, exact URL identity normalization, unmapped agent-preflight fields, manifest-level AgentIR import, no live collection).
+- Missing TLS termination in `serve` when deliberately exposed beyond loopback behind an operator-managed proxy; lack of live reload; lack of multi-user roles; lack of automatic key revocation/discovery (rotation is explicit and offline).
+- Webhook payload confidentiality/authenticity beyond the transport: payloads are unsigned JSON sent to an operator-supplied URL; at-least-once delivery, no durable outbox or dead-letter queue. A compromised webhook endpoint or token is outside the tool's threat model.
+- Documented limitations (JSON-only store by design, exact URL identity normalization, unmapped agent-preflight fields, manifest-level AgentIR import, CycloneDX mapping heuristics, "first wins" federation conflicts, no live collection).
 - Attacks requiring the operator to pass malicious catalog files and then trust them without review.
 
 ## Safe harbor

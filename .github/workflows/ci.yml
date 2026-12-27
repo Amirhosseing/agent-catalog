@@ -31,7 +31,7 @@ jobs:
         run: go vet ./...
       - name: Tests (synthetic fixtures and temp directories only)
         run: go test ./...
-      - name: Offline doctor self-test (synthetic MCPMap + AIG + agent-preflight fixtures, signing, annotations, AgentIR, HTTP handler)
+      - name: Offline doctor self-test (synthetic fixtures for importers, signing/threshold/rotation, annotations, expiry report, federation, webhook payload, HTTP handler)
         run: go run ./cmd/agent-catalog doctor
 
   lint:
@@ -206,11 +206,123 @@ jobs:
           assert open('post-status.txt').read().strip() == '405', open('post-status.txt').read()
           print('v0.2 demo assertions passed')
           PY
+      - name: Exercise v0.3 features (CycloneDX AI-BOM, expiry check/notify dry-run, multi-sig bundles, rotation, federation)
+        run: |
+          set -euo pipefail
+          # CycloneDX AI-BOM importer (auto-detected) and idempotent re-import.
+          ./bin/agent-catalog import --catalog aibom.json --now 2026-12-22T00:00:00Z examples/ai-bom.cdx.json > aibom-import.txt
+          ./bin/agent-catalog import --catalog aibom.json --now 2026-12-22T00:00:00Z examples/ai-bom.cdx.json > aibom-reimport.txt
+          ./bin/agent-catalog list --catalog aibom.json --source cyclonedx --out json > aibom-list.json
+          ./bin/agent-catalog show --catalog aibom.json 'mcp:https://mcp.example.test/mcp' > aibom-mcp.json
+
+          # Expiry gate and notification payload (dry-run only in CI; no network).
+          set +e
+          ./bin/agent-catalog check --catalog catalog.json --expiring-within 14 --now 2027-01-01T00:00:00Z --out json > check.json
+          check_code=$?
+          ./bin/agent-catalog check --catalog catalog.json --expiring-within 14 --now 2027-01-01T00:00:00Z --fail-on-expired > check.txt
+          gate_code=$?
+          ./bin/agent-catalog notify --catalog catalog.json --webhook-url https://hooks.example.test/notify --expiring-before 14 --now 2027-01-01T00:00:00Z --dry-run > notify-dry-run.json
+          notify_code=$?
+          ./bin/agent-catalog notify --catalog catalog.json --webhook-url https://hooks.example.test/notify --expiring-before 14 --now 2027-01-01T00:00:00Z --dry-run --fail-on-expired > notify-gate.json
+          notify_gate_code=$?
+          set -e
+          printf '%s\n' "$check_code" "$gate_code" "$notify_code" "$notify_gate_code" > expiry-codes.txt
+
+          # Multi-signature policies: 2-of-3 bundle, threshold verification, rotation.
+          ./bin/agent-catalog keygen --private signer-b.pem --public signer-b-public.pem > keygen-b.txt
+          ./bin/agent-catalog keygen --private signer-c.pem --public signer-c-public.pem > keygen-c.txt
+          cp catalog-annotated.json shared-export.json
+          ./bin/agent-catalog sign --key demo-private.pem --key signer-b.pem --now 2026-12-27T00:00:00Z shared-export.json > bundle-sign.txt
+          ./bin/agent-catalog verify --public-key demo-public.pem --public-key signer-b-public.pem --public-key signer-c-public.pem --threshold 2 shared-export.json > bundle-verify.txt
+          set +e
+          ./bin/agent-catalog verify --public-key demo-public.pem --public-key signer-b-public.pem --public-key signer-c-public.pem --threshold 3 shared-export.json > bundle-verify-fail.txt 2>&1
+          bundle_fail_code=$?
+          set -e
+          ./bin/agent-catalog rotate --old-key demo-private.pem --new-key signer-c.pem --now 2026-12-27T01:00:00Z shared-export.json > rotate.txt
+          ./bin/agent-catalog verify --public-key signer-b-public.pem --public-key signer-c-public.pem --threshold 2 shared-export.json > rotated-verify.txt
+          echo "$bundle_fail_code" > bundle-fail-code.txt
+
+          # Cross-catalog federation: merge two catalogs with labels, import auto-detection, idempotent re-merge.
+          ./bin/agent-catalog merge --catalog federated.json --source catalog.json --source aibom.json --label ci --now 2026-12-27T00:00:00Z > merge.txt
+          ./bin/agent-catalog list --catalog federated.json --text docs --out json > federated-docs.json
+          cp federated.json federated-before.json
+          ./bin/agent-catalog merge --catalog federated.json --source catalog.json --source aibom.json --label ci --now 2026-12-28T00:00:00Z > merge-again.txt
+          ./bin/agent-catalog import --catalog federated-import.json --now 2026-12-27T00:00:00Z catalog.json aibom.json > federated-import.txt
+      - name: Assert v0.3 features
+        run: |
+          python3 - <<'PY'
+          import json
+          ai = open('aibom-import.txt').read()
+          assert 'kind=cyclonedx' in ai and 'agents +2/~0' in ai and 'mcp +2/~0' in ai and 'skills +4/~0' in ai, ai
+          re = open('aibom-reimport.txt').read()
+          assert 'agents +0/~0' in re and 'mcp +0/~0' in re and 'skills +0/~0' in re, re
+          al = json.load(open('aibom-list.json'))
+          assert len(al['agents']) == 2 and len(al['mcp_servers']) == 2 and len(al['skills']) == 4, al
+          assert {s['kind'] for s in al['skills']} == {'library', 'model', 'dataset', 'framework'}
+          am = json.load(open('aibom-mcp.json'))
+          assert am['source'] == 'cyclonedx' and am['attributes']['cdx_bom_ref'] == 'app-docs-mcp' and len(am['attributes']['cdx_hashes']) == 1, am
+
+          check_codes = open('expiry-codes.txt').read().split()
+          assert check_codes == ['0', '2', '0', '2'], check_codes
+          ck = json.load(open('check.json'))
+          assert ck['today'] == '2027-01-01' and ck['expired_count'] == 2 and ck['expiring_count'] == 0, ck
+          ct = open('check.txt').read()
+          assert 'EXPIRED' in ct and 'skill:release-agent/deploy' in ct, ct
+          nd = json.load(open('notify-dry-run.json'))
+          assert nd['schema'] == 'agent-catalog.expiry-notification/v1' and nd['status'] == 'expired' and nd['expired_count'] == 2, nd
+          assert len(nd['expired']) == 2 and nd['stats']['attested'] == 2 and nd['summary']['expired'] == 2, nd
+
+          bs = open('bundle-sign.txt').read()
+          assert 'with 2 keys' in bs and 'agent-catalog.signatures/v1' in bs, bs
+          bv = open('bundle-verify.txt').read()
+          assert 'OK: signature verified' in bv and 'threshold 2-of-3, verified 2' in bv, bv
+          assert open('bundle-fail-code.txt').read().strip() == '1', open('bundle-fail-code.txt').read()
+          bf = open('bundle-verify-fail.txt').read()
+          assert 'insufficient valid signatures: 2 of 3 required' in bf, bf
+          rot = open('rotate.txt').read()
+          assert 'Rotated' in rot and 'lists 2 signature(s)' in rot, rot
+          rv = open('rotated-verify.txt').read()
+          assert 'threshold 2-of-2, verified 2' in rv, rv
+          bundle = json.load(open('shared-export.json.sig.json'))
+          assert bundle['schema'] == 'agent-catalog.signatures/v1' and len(bundle['signatures']) == 2, bundle
+          assert {s['key_id'] for s in bundle['signatures']} == {s['key_id'] for s in json.load(open('shared-export.json.sig.json'))['signatures']}
+
+          mt = open('merge.txt').read()
+          assert 'agents=3' in mt and 'mcp_servers=3' in mt and 'skills=6' in mt, mt
+          fd = json.load(open('federated-docs.json'))['mcp_servers']
+          assert len(fd) == 1 and fd[0]['id'] == 'mcp:https://mcp.example.test/mcp', fd
+          assert fd[0]['owner'] == 'platform-sec' and fd[0]['attestation']['expires'] == '2026-12-31', fd[0]
+          refs = {o['ref'] for o in fd[0]['observations'] if o['source'] == 'federated'}
+          assert refs == {'ci'}, fd[0]['observations']
+          assert fd[0]['attributes']['federated_from'] == ['ci'], fd[0]['attributes']
+          assert fd[0]['server_name'] == 'docs' and fd[0]['attributes']['cdx_bom_ref'] == 'app-docs-mcp', fd[0]
+          again = open('merge-again.txt').read()
+          assert 'agents +0/~0 mcp +0/~0 skills +0/~0' in again, again
+          before = json.load(open('federated-before.json')); after = json.load(open('federated.json'))
+          assert before['agents'] == after['agents'] and before['mcp_servers'] == after['mcp_servers'] and before['skills'] == after['skills']
+          fi = open('federated-import.txt').read()
+          assert 'kind=catalog (federated)' in fi, fi
+          print('v0.3 demo assertions passed')
+          PY
       - name: Upload catalog artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-catalog-demo
           path: |
+            aibom-list.json
+            aibom-mcp.json
+            check.json
+            check.txt
+            notify-dry-run.json
+            bundle-verify.txt
+            bundle-verify-fail.txt
+            rotate.txt
+            rotated-verify.txt
+            shared-export.json.sig.json
+            merge.txt
+            federated.json
+            federated-docs.json
+            federated-import.txt
             catalog.json
             catalog-export.json
             stats.json

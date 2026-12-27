@@ -2,20 +2,52 @@
 
 All notable changes to Agent Catalog are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- **CycloneDX AI-BOM importer** (`bomFormat: "CycloneDX"`, specVersion 1.5 or 1.6; auto-detected and also selectable with `--kind cyclonedx`):
+  - Deterministic documented mapping: `application`/`service`/`platform` components with MCP markers (`cdx:ai:mcp`/`agentsec:mcp`, protocol `mcp`, or `mcp` in name/`bom-ref`/description) → MCP servers; other `application`/`service`/`platform` components and components with `cdx:ai:agent`/`agentsec:agent` → agents (agent `kind` = component type); `library`/`framework`/`machine-learning-model`/`data`/other types → skills with kinds `library`/`framework`/`model`/`dataset`/`skill`.
+  - Owner from `agentsec:owner`/`cdx:ai:owner`, else supplier/publisher/author/group; provider from publisher/supplier; endpoint URL from `cdx:ai:endpoint`/`cdx:ai:url`/`agentsec:*`/`url`/`endpoint` or the first `externalReferences[].url`; `agentsec:expires`/`cdx:ai:expires` (YYYY-MM-DD) becomes the attestation expiry.
+  - Provenance in `attributes`: `cdx_type`, `cdx_bom_ref`, `cdx_version`, `cdx_group`, `cdx_purl`, `cdx_supplier`, `cdx_publisher`, `cdx_author`, `cdx_license`, `cdx_parent_ref`, `cdx_root_component`, `cdx_spec_version`, `cdx_serial_number`, `cdx_hashes`, `cdx_sha256`, `cdx_properties` (all `cdx:ai:*`/`agentsec:*` properties verbatim), `cdx_external_references`, `description`; observation `{source: "cyclonedx", ref: <serialNumber|basename>}`.
+  - Whole-BOM validation before merging (bomFormat, specVersion, `metadata.component`, every component recursively needs a name or `bom-ref`) so malformed BOMs never leave a partial catalog. Nested `components[]` are imported recursively. Re-import is idempotent with an empty `diff`; entries merge with existing MCPMap/AIG entries by URL identity.
+  - Synthetic fixture `examples/ai-bom.cdx.json` (CycloneDX 1.6, 7 components + 1 nested library).
+- **Expiry alerting and CI gate**:
+  - `agent-catalog check --catalog FILE [--expiring-within DAYS] [--fail-on-expired] [--now RFC3339] [--out text|json]`: deterministic expiry report (expired / expiring / valid counts, per-entry `days_left`, sorted by `(expires, kind, id)`); exit `2` when expired entries exist and `--fail-on-expired` is set, `1` on usage/IO errors, `0` otherwise. Expiry stays inclusive through the UTC expiry date.
+  - `agent-catalog notify --catalog FILE --webhook-url URL [--expiring-before DAYS] [--token-file FILE] [--dry-run] [--fail-on-expired] [--stats=false] [--now RFC3339] [--timeout DURATION] [--attempts N]`: POSTs a JSON payload (`schema: "agent-catalog.expiry-notification/v1"`, `tool`, `tool_version`, `generated_at`, `today`, `expiring_before`, `status`, `expired_count`, `expiring_count`, `expired[]`, `expiring[]`, full `stats` summary (omitted with `--stats=false`) and `summary`) to a generic webhook. `--expiring-before` is a day window (default 7). Bounded retries (default 3 attempts; network errors, 408, 429, 5xx; exponential backoff), per-attempt timeout (default 10s), redirects never followed, bearer token from `--token-file` never logged and redacted from errors, URL credentials/query stripped from output. `--dry-run` prints the payload without sending; `--fail-on-expired` delivers first and then exits `2` when expired entries exist.
+  - `internal/notify` package (payload builder + HTTP client) with `httptest` unit tests (success, bearer header, retry on 503/429, exhausted retries, no retry on non-transient 4xx, timeout, redirect refusal, token redaction, token-file validation) and CLI tests (payload shape, dry-run, fail-on-expired, retries, error paths).
+  - Example workflow `.github/workflows/catalog-expiry.yml` (weekly cron + `workflow_dispatch` inputs `expiring_within`/`fail_on_expired`; builds the binary, runs `check --fail-on-expired`, optionally calls `notify` when secrets `CATALOG_WEBHOOK_URL`/`CATALOG_WEBHOOK_TOKEN` are set, uploads text/JSON reports; actions pinned to commit SHAs; never pushes).
+- **Multi-signature policies and key rotation**:
+  - `sign --key A --key B [--key C ...]` writes a multi-signature bundle `<file>.sig.json` (`agent-catalog.signatures/v1`: `{schema, algorithm, file, sha256, signatures[]}` with `{key_id, signed_at, file, sha256, signature}` per key, sorted by `key_id`, atomic write). A single `--key` still writes the classic `<file>.sig` sidecar (unchanged, backward compatible).
+  - `verify --public-key A [--public-key B ...] [--threshold N]` (default threshold = all distinct supplied keys) verifies M-of-N policies against bundles, failing closed on insufficient valid signatures, duplicate bundle keys, wrong keys, tampered files/signatures, unknown schema/algorithm or strict-parse errors. When `--sig` is omitted, `<file>.sig.json` is preferred over `<file>.sig`; a single-signature `.sig` sidecar can only satisfy a threshold of 1. `--json` emits `{schema, file, sha256, algorithm, signed_at, key_id, threshold, required, keys_supplied, verified_key_ids, signatures}`. Sibling source artifact single-signature schemas remain supported.
+  - `import --verify-key` is repeatable and accepts `--threshold N`; bundle sidecars are verified with the threshold, single sidecars require threshold 1, missing sidecars warn unless `--require-signature`, and any failure leaves the catalog untouched.
+  - `rotate --old-key OLD.pem --new-key NEW.pem [--now RFC3339] <file...>` verifies each file's existing sidecar (bundle or single `.sig`) with the old key, then writes a new bundle containing the new signature plus other signers' carried-over signatures and removes the old single `.sig`. Multi-file rotation is all-or-nothing; wrong old key, same key, tampered file or missing sidecar is refused without writing anything.
+- **Cross-catalog federation**:
+  - `agent-catalog merge --catalog FILE --source OTHER.json [--source OTHER2.json ...] [--label NAME] [--now RFC3339]` (alias `federate`; positional source paths also accepted) merges `agent-catalog/v1` catalogs by existing entry IDs with the additive merge rules. Every federated entry gains an observation `{source: "federated", ref: label}` and `attributes.federated_from` labels; attestations are carried over when the target entry has none; sources are recorded as `{kind: "federated", path, label, imported_at, sha256}`. `--label` defaults to the source's inherited single federation label or the file basename. Deterministic, idempotent (re-merge yields an empty diff).
+  - `import` auto-detects `agent-catalog/v1` files and federates them (with optional `--label`, or `--kind catalog`), while still importing source artifacts on the same command line.
+- **Schema (`agent-catalog/v1`, additive only)**: `sources[].kind` accepts `cyclonedx` and `federated`; `sources[]` gains optional `label`; observation `source` accepts `cyclonedx` and `federated`; entry `source` accepts `cyclonedx`; skill `kind` accepts `model`, `dataset`, `library`, `framework`; agent `kind` is a free-form string (CycloneDX component types). `schemas/testdata/catalog.json` regenerated from all five example artifacts (including `examples/ai-bom.cdx.json`); `internal/schemacheck` validates the fresh catalog with CycloneDX entries and a federated catalog, plus new negative cases.
+- **Doctor**: 6 new assertions (28 total): CycloneDX AI-BOM import, expiry report classification, 2-of-3 threshold verification (pass at 2, fail at 3), key rotation, catalog federation, and webhook notify retry/payload against an in-memory `httptest` server.
+- **CI demo**: exercises AI-BOM import/idempotent re-import, `check`/`notify --dry-run` exit codes and payload, 2-of-3 bundle verification and failure at threshold 3, rotation, and `merge`/`import` federation, with Python assertions and artifact uploads.
+- **Tests**: `internal/catalog/trackc_test.go` (CycloneDX detection/mapping/merge/errors/example fixture, expiry report, federation), `internal/sign/bundle_test.go` + `rotate_test.go` (2-of-2, 2-of-3, 3-of-3 failure, wrong keys, tampering, malformed bundles, rotation with carry-over and atomic multi-file), `internal/notify/notify_test.go`, and `cmd/agent-catalog/v03_test.go` (CLI end-to-end for all Track C commands).
 
 ### Changed
 
-- **Packaging manifests** for the current release (`0.2.1`) are now maintained in-repo: Homebrew formula `Formula/agent-catalog.rb` (class `AgentCatalog`, tap `Amirhosseing/agent-catalog`, macOS/Linux amd64+arm64 tarballs), Scoop manifest `bucket/agent-catalog.json` (Windows x64 zip with `extract_dir`), and winget singleton manifest `packaging/winget/Amirhosseing.AgentCatalog.yaml` (v1.6.0, `Amirhosseing.AgentCatalog`, zip with portable nested installer); all URLs/SHA-256 values come from the published v0.2.1 `checksums.txt`.
-- `scripts/update_packaging.py --version X.Y.Z --checksums PATH [--repo DIR]` deterministically (and idempotently) rewrites version, URLs and hashes in the three manifests; the release workflow runs it after publishing a release and commits any changes to `main` as `github-actions[bot]` (fetch/rebase/push). Winget submission to `microsoft/winget-pkgs` remains a manual maintainer step.
+- **Packaging manifests** are maintained in-repo: Homebrew formula `Formula/agent-catalog.rb` (class `AgentCatalog`, tap `Amirhosseing/agent-catalog`, macOS/Linux amd64+arm64 tarballs), Scoop manifest `bucket/agent-catalog.json` (Windows x64 zip with `extract_dir`), and winget singleton manifest `packaging/winget/Amirhosseing.AgentCatalog.yaml` (v1.6.0, `Amirhosseing.AgentCatalog`, zip with portable nested installer); the release workflow refreshes URLs/SHA-256 from the published `checksums.txt` via `scripts/update_packaging.py --version X.Y.Z --checksums PATH [--repo DIR]` and commits any changes to `main` as `github-actions[bot]`. Winget submission to `microsoft/winget-pkgs` remains a manual maintainer step.
 - README installation section documents `brew tap`/`brew install`, `scoop bucket add`/`scoop install`, `go install ...@latest`, the manifest locations, and the manual winget submission.
+- Version bumped to `0.3.0` (`internal/version`, `scripts/build-release.sh` default).
+- README, SECURITY, CONTRIBUTING and `schemas/README.md` document the new importers, commands, formats, exit codes, network behaviour, threat-model additions and additive schema changes; limits/roadmap updated (multi-signature/rotation now built in; webhook payloads unsigned, no durable outbox, CycloneDX JSON-only heuristics).
+- Merge rules: `MergeAgent`/`MergeMCPServer`/`MergeSkill` now also adopt a source attestation when the target entry has none, and union `attributes.federated_from`; all other attribute conflicts still keep the existing value.
+
+### Fixed
+
+- CycloneDX components that are malformed (missing name and `bom-ref`) are rejected before any entry is merged instead of leaving a partially imported BOM.
 
 ### Planned
 
-- Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM).
-- Scheduled diff/expiry alerting and webhook/CI integrations.
-- Key rotation/revocation guidance, signed attestations and multi-signature policies.
-- Richer skill schema (inputs/outputs, risk hints) and cross-catalog federation.
+- Additional importers (MCPMap A2A reports, AIG CSV/Neo4j exports, CycloneDX XML).
+- Signed webhook payloads and a durable notification queue.
+- Key revocation metadata and signed attestations.
+- Richer skill schema (inputs/outputs, risk hints) and remote catalog federation.
 - Server ergonomics: optional live reload and TLS termination guidance.
 
 ## [0.2.1] - 2026-12-26

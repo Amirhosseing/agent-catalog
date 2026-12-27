@@ -33,6 +33,12 @@ func DetectKind(data []byte) string {
 			return "catalog"
 		}
 	}
+	// CycloneDX BOMs (AI-BOMs and SBOMs) carry bomFormat "CycloneDX" and no
+	// "schema" property. Any specVersion is detected so the importer can
+	// report a precise unsupported-version error.
+	if f, _ := probe["bomFormat"].(string); f == "CycloneDX" {
+		return "cyclonedx"
+	}
 	// Agent-preflight JSON reports commonly have findings/checks + target but no schema.
 	if _, hasFindings := probe["findings"]; hasFindings {
 		if _, hasTarget := probe["target"]; hasTarget {
@@ -84,8 +90,10 @@ func ImportBytes(c *Catalog, data []byte, kind, path, now string) (MergeStats, e
 		st, err = importAgentPreflight(c, data, path, now)
 	case "agentir", "agentir-case", "agentir-manifest":
 		st, err = importAgentIR(c, data, path, now)
+	case "cyclonedx", "cdx", "ai-bom", "aibom", "bom":
+		st, err = importCycloneDX(c, data, path, now)
 	default:
-		return st, fmt.Errorf("unknown import kind %q (want mcpmap, aig, agent-preflight or agentir)", kind)
+		return st, fmt.Errorf("unknown import kind %q (want mcpmap, aig, agent-preflight, agentir, cyclonedx or catalog)", kind)
 	}
 	if err != nil {
 		return st, err

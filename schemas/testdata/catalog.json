@@ -22,6 +22,12 @@
       "sha256": "b188481cfe3d7d8e0e5ad77fe6aec8399c7a33e1726e080fc424664722e32c94"
     },
     {
+      "kind": "cyclonedx",
+      "path": "examples/ai-bom.cdx.json",
+      "imported_at": "2026-12-22T00:00:00Z",
+      "sha256": "79a50cc1357cded000fd4ec95883e6f555bcde1f381ecf38be50ebadcf15dd80"
+    },
+    {
       "kind": "mcpmap",
       "path": "examples/mcpmap-inventory.json",
       "imported_at": "2026-12-22T00:00:00Z",
@@ -81,10 +87,43 @@
       ]
     },
     {
+      "id": "agent:application/support-bot",
+      "name": "support-bot",
+      "kind": "application",
+      "provider": "Example Support Org",
+      "owner": "support-eng",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "app-support-bot",
+        "cdx_properties": {
+          "agentsec:owner": "support-eng",
+          "cdx:ai:agent": "true"
+        },
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_spec_version": "1.6",
+        "cdx_supplier": "Example Support Org",
+        "cdx_type": "application",
+        "cdx_version": "0.3.0",
+        "description": "Internal support assistant (synthetic)"
+      },
+      "first_seen": "2026-12-22T00:00:00Z",
+      "last_seen": "2026-12-22T00:00:00Z",
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
       "id": "agent:https://agent.example.test/.well-known/agent-card.json",
       "name": "release-agent (agent.example.test)",
       "kind": "a2a",
       "provider": "mcpmap",
+      "owner": "platform-sec",
       "environment": "prod",
       "url": "https://agent.example.test/.well-known/agent-card.json",
       "internet_exposed": true,
@@ -97,6 +136,30 @@
       ],
       "attributes": {
         "aig_id": "agent:platform",
+        "cdx_bom_ref": "app-release-agent",
+        "cdx_external_references": [
+          "website:https://agent.example.test/"
+        ],
+        "cdx_hashes": [
+          "SHA-1:5ba93c9db0cff93f52b521d7420e43f6eda2784f",
+          "SHA-256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+        ],
+        "cdx_license": "Apache-2.0",
+        "cdx_properties": {
+          "agentsec:expires": "2026-12-31",
+          "agentsec:owner": "platform-sec",
+          "cdx:ai:agent": "true",
+          "cdx:ai:endpoint": "https://agent.example.test/.well-known/agent-card.json",
+          "cdx:ai:protocol": "a2a"
+        },
+        "cdx_publisher": "example-platform",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+        "cdx_spec_version": "1.6",
+        "cdx_supplier": "Example Platform Team",
+        "cdx_type": "application",
+        "cdx_version": "1.4.2",
         "description": "Release helper agent",
         "mcpmap_engagement": "ACME-2026-12",
         "mcpmap_kind": "a2a",
@@ -104,12 +167,24 @@
         "security_requirements": null,
         "security_schemes": null
       },
+      "attestation": {
+        "owner": "platform-sec",
+        "expires": "2026-12-31",
+        "note": "imported from CycloneDX AI-BOM property"
+      },
       "first_seen": "2026-12-22T00:00:00Z",
       "last_seen": "2026-12-22T00:00:00Z",
       "observations": [
         {
           "source": "aig",
           "ref": "aig-snapshot.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        },
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "url": "https://agent.example.test/.well-known/agent-card.json",
           "first_seen": "2026-12-22T00:00:00Z",
           "last_seen": "2026-12-22T00:00:00Z"
         },
@@ -190,6 +265,25 @@
         "aig_id": "mcp:docs",
         "aig_sensitivity": "",
         "capabilities": null,
+        "cdx_bom_ref": "app-docs-mcp",
+        "cdx_hashes": [
+          "SHA-256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"
+        ],
+        "cdx_properties": {
+          "agentsec:owner": "platform-sec",
+          "cdx:ai:endpoint": "https://mcp.example.test/mcp",
+          "cdx:ai:mcp": "true",
+          "cdx:ai:transport": "streamable"
+        },
+        "cdx_publisher": "example-platform",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+        "cdx_spec_version": "1.6",
+        "cdx_supplier": "Example Platform Team",
+        "cdx_type": "application",
+        "cdx_version": "1.2.3",
+        "description": "Docs search MCP server",
         "mcpmap_engagement": "ACME-2026-12",
         "mcpmap_kind": "mcp",
         "mcpmap_state": "reachable"
@@ -206,6 +300,13 @@
         {
           "source": "aig",
           "ref": "aig-snapshot.json",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        },
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "url": "https://mcp.example.test/mcp",
           "first_seen": "2026-12-22T00:00:00Z",
           "last_seen": "2026-12-22T00:00:00Z"
         },
@@ -249,9 +350,178 @@
           "last_seen": "2026-12-22T00:00:00Z"
         }
       ]
+    },
+    {
+      "id": "mcp:mcp-gateway",
+      "name": "mcp-gateway",
+      "auth": "oauth",
+      "owner": "example-platform",
+      "provider": "example-platform",
+      "server_name": "mcp-gateway",
+      "server_version": "2.0.0",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "svc-mcp-gateway",
+        "cdx_properties": {
+          "agentsec:auth": "oauth"
+        },
+        "cdx_publisher": "example-platform",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_spec_version": "1.6",
+        "cdx_type": "service",
+        "cdx_version": "2.0.0",
+        "description": "Gateway fronting internal MCP servers"
+      },
+      "first_seen": "2026-12-22T00:00:00Z",
+      "last_seen": "2026-12-22T00:00:00Z",
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
     }
   ],
   "skills": [
+    {
+      "id": "skill:example-ai-vendor/fraud-classifier",
+      "name": "fraud-classifier",
+      "description": "Tabular fraud scoring model (synthetic)",
+      "kind": "model",
+      "owner": "Example AI Vendor",
+      "provider": "example-ai-vendor",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "model-fraud-classifier",
+        "cdx_hashes": [
+          "SHA-256:c0e1a9a7f1b2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6"
+        ],
+        "cdx_license": "Apache-2.0",
+        "cdx_properties": {
+          "cdx:ai:model-type": "gradient-boosted-trees",
+          "cdx:ai:training-data": "training-corpus-v3"
+        },
+        "cdx_publisher": "example-ai-vendor",
+        "cdx_purl": "pkg:huggingface/example-ai-vendor/fraud-classifier@1.4.0",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_sha256": "c0e1a9a7f1b2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6",
+        "cdx_spec_version": "1.6",
+        "cdx_supplier": "Example AI Vendor",
+        "cdx_type": "machine-learning-model",
+        "cdx_version": "1.4.0",
+        "description": "Tabular fraud scoring model (synthetic)"
+      },
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "skill:example-ai-vendor/training-corpus-v3",
+      "name": "training-corpus-v3",
+      "description": "Synthetic labeled training corpus",
+      "kind": "dataset",
+      "owner": "Example AI Vendor",
+      "provider": "Example AI Vendor",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "data-training-corpus-v3",
+        "cdx_hashes": [
+          "SHA-256:d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+        ],
+        "cdx_properties": {
+          "cdx:ai:contains-pii": "false"
+        },
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_sha256": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592",
+        "cdx_spec_version": "1.6",
+        "cdx_supplier": "Example AI Vendor",
+        "cdx_type": "data",
+        "cdx_version": "3.0.0",
+        "description": "Synthetic labeled training corpus"
+      },
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "skill:example-oss/agent-orchestrator",
+      "name": "agent-orchestrator",
+      "description": "Synthetic orchestration framework used by the support bot",
+      "kind": "framework",
+      "owner": "example-oss",
+      "provider": "example-oss",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "framework-agent-orchestrator",
+        "cdx_license": "MIT",
+        "cdx_publisher": "example-oss",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_spec_version": "1.6",
+        "cdx_type": "framework",
+        "cdx_version": "0.8.1",
+        "description": "Synthetic orchestration framework used by the support bot"
+      },
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "id": "skill:example-platform/release-notes-toolkit",
+      "name": "release-notes-toolkit",
+      "description": "Prompt helpers used by the release agent",
+      "kind": "library",
+      "owner": "example-platform",
+      "provider": "example-platform",
+      "source": "cyclonedx",
+      "attributes": {
+        "cdx_bom_ref": "lib-release-notes-toolkit",
+        "cdx_hashes": [
+          "SHA-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        ],
+        "cdx_parent_ref": "app-release-agent",
+        "cdx_properties": {
+          "cdx:ai:prompt-template": "release-notes"
+        },
+        "cdx_publisher": "example-platform",
+        "cdx_purl": "pkg:generic/release-notes-toolkit@0.9.0",
+        "cdx_root_component": "release-platform@2026.12",
+        "cdx_serial_number": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+        "cdx_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "cdx_spec_version": "1.6",
+        "cdx_type": "library",
+        "cdx_version": "0.9.0",
+        "description": "Prompt helpers used by the release agent"
+      },
+      "observations": [
+        {
+          "source": "cyclonedx",
+          "ref": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+          "first_seen": "2026-12-22T00:00:00Z",
+          "last_seen": "2026-12-22T00:00:00Z"
+        }
+      ]
+    },
     {
       "id": "skill:release-agent/deploy",
       "name": "deploy",

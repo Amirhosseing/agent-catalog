@@ -1,0 +1,148 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:6f3d7a1c-2b44-4c1e-9d5a-0a1b2c3d4e5f",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-18T00:00:00Z",
+    "tools": [
+      {
+        "vendor": "Example",
+        "name": "ai-bom-exporter",
+        "version": "0.4.0"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "root-release-platform",
+      "name": "release-platform",
+      "version": "2026.12",
+      "description": "Synthetic AI platform used by agent-catalog examples and tests"
+    }
+  },
+  "components": [
+    {
+      "type": "application",
+      "bom-ref": "app-release-agent",
+      "name": "release-agent",
+      "version": "1.4.2",
+      "description": "A2A release helper that deploys releases",
+      "supplier": {"name": "Example Platform Team"},
+      "publisher": "example-platform",
+      "licenses": [{"license": {"id": "Apache-2.0"}}],
+      "hashes": [
+        {"alg": "SHA-256", "content": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"},
+        {"alg": "SHA-1", "content": "5ba93c9db0cff93f52b521d7420e43f6eda2784f"}
+      ],
+      "properties": [
+        {"name": "cdx:ai:agent", "value": "true"},
+        {"name": "cdx:ai:protocol", "value": "a2a"},
+        {"name": "cdx:ai:endpoint", "value": "https://agent.example.test/.well-known/agent-card.json"},
+        {"name": "agentsec:owner", "value": "platform-sec"},
+        {"name": "agentsec:expires", "value": "2026-12-31"}
+      ],
+      "externalReferences": [
+        {"type": "website", "url": "https://agent.example.test/"}
+      ],
+      "components": [
+        {
+          "type": "library",
+          "bom-ref": "lib-release-notes-toolkit",
+          "name": "release-notes-toolkit",
+          "version": "0.9.0",
+          "publisher": "example-platform",
+          "description": "Prompt helpers used by the release agent",
+          "purl": "pkg:generic/release-notes-toolkit@0.9.0",
+          "hashes": [
+            {"alg": "SHA-256", "content": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+          ],
+          "properties": [
+            {"name": "cdx:ai:prompt-template", "value": "release-notes"}
+          ]
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "app-docs-mcp",
+      "name": "docs-mcp",
+      "version": "1.2.3",
+      "description": "Docs search MCP server",
+      "supplier": {"name": "Example Platform Team"},
+      "publisher": "example-platform",
+      "hashes": [
+        {"alg": "SHA-256", "content": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"}
+      ],
+      "properties": [
+        {"name": "cdx:ai:mcp", "value": "true"},
+        {"name": "cdx:ai:endpoint", "value": "https://mcp.example.test/mcp"},
+        {"name": "cdx:ai:transport", "value": "streamable"},
+        {"name": "agentsec:owner", "value": "platform-sec"}
+      ]
+    },
+    {
+      "type": "application",
+      "bom-ref": "app-support-bot",
+      "name": "support-bot",
+      "version": "0.3.0",
+      "description": "Internal support assistant (synthetic)",
+      "supplier": {"name": "Example Support Org"},
+      "properties": [
+        {"name": "cdx:ai:agent", "value": "true"},
+        {"name": "agentsec:owner", "value": "support-eng"}
+      ]
+    },
+    {
+      "type": "service",
+      "bom-ref": "svc-mcp-gateway",
+      "name": "mcp-gateway",
+      "version": "2.0.0",
+      "description": "Gateway fronting internal MCP servers",
+      "publisher": "example-platform",
+      "properties": [
+        {"name": "agentsec:auth", "value": "oauth"}
+      ]
+    },
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "model-fraud-classifier",
+      "name": "fraud-classifier",
+      "version": "1.4.0",
+      "description": "Tabular fraud scoring model (synthetic)",
+      "supplier": {"name": "Example AI Vendor"},
+      "publisher": "example-ai-vendor",
+      "licenses": [{"expression": "Apache-2.0"}],
+      "purl": "pkg:huggingface/example-ai-vendor/fraud-classifier@1.4.0",
+      "hashes": [
+        {"alg": "SHA-256", "content": "c0e1a9a7f1b2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6"}
+      ],
+      "properties": [
+        {"name": "cdx:ai:model-type", "value": "gradient-boosted-trees"},
+        {"name": "cdx:ai:training-data", "value": "training-corpus-v3"}
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "data-training-corpus-v3",
+      "name": "training-corpus-v3",
+      "version": "3.0.0",
+      "description": "Synthetic labeled training corpus",
+      "supplier": {"name": "Example AI Vendor"},
+      "hashes": [
+        {"alg": "SHA-256", "content": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"}
+      ],
+      "properties": [
+        {"name": "cdx:ai:contains-pii", "value": "false"}
+      ]
+    },
+    {
+      "type": "framework",
+      "bom-ref": "framework-agent-orchestrator",
+      "name": "agent-orchestrator",
+      "version": "0.8.1",
+      "description": "Synthetic orchestration framework used by the support bot",
+      "publisher": "example-oss",
+      "licenses": [{"license": {"id": "MIT"}}]
+    }
+  ]
+}

@@ -40,7 +40,7 @@ func TestFreshCatalogFromExamplesMatchesSchema(t *testing.T) {
 	root := repoRoot(t)
 	c := catalog.New()
 	const now = "2026-12-22T00:00:00Z"
-	for _, name := range []string{"mcpmap-inventory.json", "aig-snapshot.json", "agent-preflight-report.json", "agentir-manifest.json"} {
+	for _, name := range []string{"mcpmap-inventory.json", "aig-snapshot.json", "agent-preflight-report.json", "agentir-manifest.json", "ai-bom.cdx.json"} {
 		rel := "examples/" + name
 		data, err := os.ReadFile(filepath.Join(root, "examples", name))
 		if err != nil {
@@ -81,6 +81,60 @@ func TestFreshCatalogFromExamplesMatchesSchema(t *testing.T) {
 	if _, err := catalog.LoadBytes(doc); err != nil {
 		t.Fatalf("fresh catalog does not load: %v", err)
 	}
+	// The document carries CycloneDX-derived entries (source cyclonedx, skill
+	// kinds model/dataset/library/framework, agent kind application) and every
+	// one of them must be accepted by the schema.
+	var parsed struct {
+		Agents     []map[string]any `json:"agents"`
+		MCPServers []map[string]any `json:"mcp_servers"`
+		Skills     []map[string]any `json:"skills"`
+	}
+	if err := json.Unmarshal(doc, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, list := range [][]map[string]any{parsed.Agents, parsed.MCPServers, parsed.Skills} {
+		for _, e := range list {
+			if s, _ := e["source"].(string); s == "cyclonedx" {
+				seen["cyclonedx"] = true
+			}
+			if k, _ := e["kind"].(string); k == "model" || k == "dataset" || k == "library" || k == "framework" || k == "application" {
+				seen[k] = true
+			}
+		}
+	}
+	for _, want := range []string{"cyclonedx", "model", "dataset", "library", "framework", "application"} {
+		if !seen[want] {
+			t.Errorf("fresh catalog is missing %q entries expected from examples/ai-bom.cdx.json", want)
+		}
+	}
+
+	// A federated catalog (merge of another catalog) must also validate.
+	fed := catalog.New()
+	src, err := catalog.LoadBytes(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fedPath := filepath.Join(t.TempDir(), "source.json")
+	if err := os.WriteFile(fedPath, doc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.FederateFile(fed, fedPath, "team-b", now); err != nil {
+		t.Fatalf("federate: %v", err)
+	}
+	fedDoc, err := catalog.Marshal(fed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBytes(schema, fedDoc); err != nil {
+		t.Fatalf("federated catalog does not match schema: %v", err)
+	}
+	if _, err := catalog.LoadBytes(fedDoc); err != nil {
+		t.Fatalf("federated catalog does not load: %v", err)
+	}
+	if len(src.Sources) == 0 || len(fed.Sources) == 0 || fed.Sources[0].Kind != catalog.FederatedSource {
+		t.Errorf("federated sources = %+v", fed.Sources)
+	}
 }
 
 func TestCatalogSchemaRejectsInvalidDocuments(t *testing.T) {
@@ -113,9 +167,15 @@ func TestCatalogSchemaRejectsInvalidDocuments(t *testing.T) {
 		{"unknown top-level property", func(d map[string]any) { d["extra"] = true }, `unknown property "extra"`},
 		{"missing agents", func(d map[string]any) { delete(d, "agents") }, `missing required property "agents"`},
 		{"agents wrong type", func(d map[string]any) { d["agents"] = "none" }, "expected type array"},
-		{"unknown agent kind", func(d map[string]any) { agent(d, 0)["kind"] = "alien" }, "is not one of"},
+		{"agent kind wrong type", func(d map[string]any) { agent(d, 0)["kind"] = 7 }, "expected type string"},
 		{"unknown severity", func(d map[string]any) {
-			agent(d, 3)["findings"].([]any)[0].(map[string]any)["severity"] = "catastrophic"
+			for i := range d["agents"].([]any) {
+				if fs, ok := agent(d, i)["findings"].([]any); ok && len(fs) > 0 {
+					fs[0].(map[string]any)["severity"] = "catastrophic"
+					return
+				}
+			}
+			panic("fixture has no agent with findings")
 		}, "is not one of"},
 		{"tool hint wrong type", func(d map[string]any) {
 			mcp(d, 0)["tools"].([]any)[0].(map[string]any)["destructive_hint"] = "yes"
@@ -135,6 +195,16 @@ func TestCatalogSchemaRejectsInvalidDocuments(t *testing.T) {
 			d["sources"].([]any)[0].(map[string]any)["kind"] = "manual"
 		}, "is not one of"},
 		{"unknown transport", func(d map[string]any) { mcp(d, 0)["transport"] = "carrier-pigeon" }, "is not one of"},
+		{"unknown agent source", func(d map[string]any) { agent(d, 0)["source"] = "federated" }, "is not one of"},
+		{"unknown mcp source", func(d map[string]any) { mcp(d, 0)["source"] = "manual" }, "is not one of"},
+		{"unknown observation source", func(d map[string]any) {
+			mcp(d, 0)["observations"].([]any)[0].(map[string]any)["source"] = "imported"
+		}, "is not one of"},
+		{"unknown source kind", func(d map[string]any) { d["sources"].([]any)[0].(map[string]any)["kind"] = "manual" }, "is not one of"},
+		{"non-string label", func(d map[string]any) { d["sources"].([]any)[0].(map[string]any)["label"] = 7 }, "expected type string"},
+		{"unknown skill kind", func(d map[string]any) {
+			d["skills"].([]any)[0].(map[string]any)["kind"] = "prompt"
+		}, "is not one of"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

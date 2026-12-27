@@ -68,10 +68,11 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir"],
-          "description": "Artifact format."
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx", "federated"],
+          "description": "Artifact format. `cyclonedx` records an imported CycloneDX 1.5/1.6 AI-BOM; `federated` records another agent-catalog/v1 catalog merged into this one."
         },
         "path": {"type": "string", "description": "Artifact path as passed to import (slash-normalized)."},
+        "label": {"type": "string", "description": "Federation label for `federated` source records (default: source basename)."},
         "imported_at": {"$ref": "#/$defs/timestamp"},
         "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Lowercase hex SHA-256 of the artifact bytes."}
       }
@@ -84,7 +85,7 @@
       "properties": {
         "source": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "manual"]
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx", "federated", "manual"]
         },
         "ref": {"type": "string", "description": "Source reference (engagement, snapshot ref or artifact basename)."},
         "url": {"type": "string"},
@@ -117,7 +118,7 @@
       "properties": {
         "source": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir"]
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx"]
         },
         "rule_id": {"type": "string"},
         "severity": {
@@ -153,8 +154,7 @@
         "name": {"type": "string"},
         "kind": {
           "type": "string",
-          "enum": ["coding-agent", "a2a", "manifest", "unknown"],
-          "description": "Agent class. Omitted when the source does not provide one."
+          "description": "Agent class: `coding-agent`, `a2a`, `manifest`, `unknown`, or the CycloneDX component type (`application`, `service`, `platform`, `other`) for AI-BOM agents. Omitted when the source does not provide one."
         },
         "provider": {"type": "string"},
         "owner": {"type": "string"},
@@ -164,7 +164,7 @@
         "internet_exposed": {"type": "boolean"},
         "source": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir"]
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx"]
         },
         "mcp_servers": {
           "$ref": "#/$defs/string_list",
@@ -232,7 +232,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir"]
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx"]
         },
         "attributes": {"$ref": "#/$defs/attributes"},
         "attestation": {"$ref": "#/$defs/attestation"},
@@ -255,8 +255,8 @@
         "description": {"type": "string"},
         "kind": {
           "type": "string",
-          "enum": ["a2a", "skill", "skillmd"],
-          "description": "Skill origin."
+          "enum": ["a2a", "skill", "skillmd", "model", "dataset", "library", "framework"],
+          "description": "Skill origin. `model`, `dataset`, `library` and `framework` come from CycloneDX AI-BOM components (machine-learning-model, data, library, framework)."
         },
         "owner": {"type": "string"},
         "provider": {"type": "string"},
@@ -269,7 +269,7 @@
         "output_modes": {"$ref": "#/$defs/string_list"},
         "source": {
           "type": "string",
-          "enum": ["mcpmap", "aig", "agent-preflight", "agentir"]
+          "enum": ["mcpmap", "aig", "agent-preflight", "agentir", "cyclonedx"]
         },
         "attributes": {"$ref": "#/$defs/attributes"},
         "attestation": {"$ref": "#/$defs/attestation"},

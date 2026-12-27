@@ -15,7 +15,7 @@ The other tools in the Agent Security Stack produce **per-scan** facts: an MCPMa
 - **Agents** — external A2A agents from MCPMap, graph agents from AIG, coding-agent targets from agent-preflight, and harnesses observed in AgentIR case manifests; with harness, owner, environment, linked MCP servers, skills and findings.
 - **Skills** — A2A agent-card skills (name, description, tags, examples) from MCPMap and skill declarations from agent-preflight reports.
 
-No cloud credentials and no execution of imported content. Imports and queries never touch the network; only the optional, explicitly started read-only `serve` command listens on a local socket. Catalog JSON is deterministic and diffs cleanly, and can be annotated with owners/attestation expiries and signed with Ed25519.
+No cloud credentials and no execution of imported content. Imports, queries, federation and signing never touch the network; the only network-capable commands are the explicitly started read-only `serve` listener and the explicit `notify --webhook-url` expiry webhook POST. Catalog JSON is deterministic and diffs cleanly, can be annotated with owners/attestation expiries, gated in CI (`check`), alerted on (`notify`), federated across teams (`merge`) and signed with Ed25519 (single signatures, M-of-N bundles and key rotation).
 
 ---
 
@@ -88,8 +88,24 @@ go build -o bin/agent-catalog ./cmd/agent-catalog
 ./bin/agent-catalog import --catalog catalog.json --verify-key agent-catalog-public.pem \
   --require-signature signed-mcpmap-inventory.json
 
-# AgentIR case manifests
+# AgentIR case manifests and CycloneDX AI-BOMs (auto-detected)
 ./bin/agent-catalog import --catalog catalog.json examples/agentir-manifest.json
+./bin/agent-catalog import --catalog catalog.json examples/ai-bom.cdx.json
+
+# Expiry gate (CI) and webhook notification (prints the payload with --dry-run)
+./bin/agent-catalog check --catalog catalog.json --expiring-within 14 --now 2026-12-22T00:00:00Z --fail-on-expired
+./bin/agent-catalog notify --catalog catalog.json --webhook-url https://hooks.example.test/notify \
+  --expiring-before 14 --now 2026-12-22T00:00:00Z --dry-run
+
+# Multi-signature bundles (M-of-N) and key rotation
+./bin/agent-catalog sign --key agent-catalog-private.pem --key second-private.pem catalog-export.json
+./bin/agent-catalog verify --public-key agent-catalog-public.pem --public-key second-public.pem \
+  --public-key third-public.pem --threshold 2 catalog-export.json
+./bin/agent-catalog rotate --old-key agent-catalog-private.pem --new-key replacement-private.pem catalog-export.json
+
+# Cross-catalog federation (merge, or import a catalog directly)
+./bin/agent-catalog merge --catalog federated.json --source team-a.json --source team-b.json --label team-a
+./bin/agent-catalog import --catalog federated.json --label team-b team-b.json
 
 # Read-only local catalog server (HTML page + JSON API)
 ./bin/agent-catalog serve --catalog catalog.json --listen 127.0.0.1:8090
@@ -154,18 +170,22 @@ GitHub code-scanning dashboard.
 
 | Command | Purpose |
 |---|---|
-| `agent-catalog import --catalog FILE [--kind auto\|mcpmap\|aig\|agent-preflight\|agentir] [--verify-key FILE] [--require-signature] [--now RFC3339] <file...>` | Import one or more artifacts into the catalog (created if missing); prints added/updated counts per file; optionally verifies detached signatures first |
+| `agent-catalog import --catalog FILE [--kind auto\|mcpmap\|aig\|agent-preflight\|agentir\|cyclonedx\|catalog] [--verify-key FILE ...] [--threshold N] [--require-signature] [--label NAME] [--now RFC3339] <file...>` | Import one or more artifacts into the catalog (created if missing); prints added/updated counts per file; optionally verifies signatures with an M-of-N threshold first; `agent-catalog/v1` files are federated with `--label` |
 | `agent-catalog list --catalog FILE [filters] [--out text\|json\|markdown] [--output FILE] [--limit N]` | Query agents, MCP servers and skills |
 | `agent-catalog show --catalog FILE <id>` | Show one full catalog entry as JSON (agent, MCP server or skill), including `attestation` when annotated |
 | `agent-catalog stats --catalog FILE [--json]` | Summary counts (`--json` emits `{agents, mcp_servers, skills}` shape under `summary` plus source and attestation counts) |
 | `agent-catalog export --catalog FILE [--out json\|text\|markdown\|csv] [--output FILE] [--sign-key FILE] [--signed-at RFC3339]` | Export the catalog; `--sign-key` writes a detached `<output>.sig` |
 | `agent-catalog diff <old> <new> [--out text\|json\|markdown]` | Compare two catalog versions; exit `2` when they differ |
 | `agent-catalog annotate --catalog FILE <id...> [--owner NAME] [--expires YYYY-MM-DD] [--note TEXT] [--clear] [--clear-expiry] [--now RFC3339]` | Set owner and expiring attestation metadata on one or more entries |
+| `agent-catalog check --catalog FILE [--expiring-within DAYS] [--fail-on-expired] [--now RFC3339] [--out text\|json]` | CI expiry gate: report expired and soon-expiring attestations; exit `2` on expired when `--fail-on-expired` is set (`1` on errors) |
+| `agent-catalog notify --catalog FILE --webhook-url URL [--expiring-before DAYS] [--token-file FILE] [--dry-run] [--fail-on-expired] [--stats=false] [--now RFC3339] [--timeout DURATION] [--attempts N]` | POST a JSON expiry summary (plus full `stats` by default) to a generic webhook with bounded retries; `--dry-run` prints the payload; exit `2` after delivery when `--fail-on-expired` and expired entries exist |
+| `agent-catalog merge --catalog FILE [--source OTHER.json ...] [--label NAME] [--now RFC3339]` (alias `federate`) | Merge one or more other `agent-catalog/v1` catalogs into `FILE` (created if missing); records `federated` provenance and `federated_from` labels |
 | `agent-catalog serve --catalog FILE [--listen 127.0.0.1:8090] [--token-file FILE]` | Run the read-only HTTP API + embedded offline HTML page (loopback by default) |
 | `agent-catalog keygen [--private FILE] [--public FILE]` | Generate an Ed25519 key pair (PKCS#8/PKIX PEM); refuses to overwrite existing keys |
-| `agent-catalog sign --key PRIVATE.pem [--output FILE] [--now RFC3339] <file>` | Write a detached Ed25519 signature (default `<file>.sig`) |
-| `agent-catalog verify --public-key PUBLIC.pem [--sig FILE] [--json] <file>` | Verify a detached signature; understands catalog, mcpmap, agentir and AIG signature schemas |
-| `agent-catalog doctor` | Offline self-test over synthetic fixtures (imports, annotations, signing, AgentIR, HTTP handler) |
+| `agent-catalog sign --key PRIVATE.pem [--key PRIVATE2.pem ...] [--output FILE] [--now RFC3339] <file>` | One `--key` writes a detached `<file>.sig`; two or more `--key` values write a multi-signature bundle `<file>.sig.json` (`agent-catalog.signatures/v1`) |
+| `agent-catalog verify --public-key PUBLIC.pem [--public-key ...] [--threshold N] [--sig FILE] [--json] <file>` | Verify a single sidecar or a bundle with an M-of-N threshold (default: all supplied keys); understands catalog, mcpmap, agentir and AIG single-signature schemas |
+| `agent-catalog rotate --old-key OLD.pem --new-key NEW.pem [--now RFC3339] <file...>` | Verify each file's existing signature with the old key, then re-sign into `<file>.sig.json` with the new key; refuses (writing nothing) on any mismatch |
+| `agent-catalog doctor` | Offline self-test over synthetic fixtures (28 assertions: imports, CycloneDX AI-BOM, annotations, signing/threshold/rotation, AgentIR, expiry report, federation, webhook payload, HTTP handler) |
 | `agent-catalog version [--json]` | Print version |
 | `agent-catalog help` | Usage |
 
@@ -206,6 +226,37 @@ agent-catalog annotate --catalog catalog.json 'mcp:https://mcp.example.test/mcp'
 - All IDs are resolved before anything is written: an unknown ID or invalid flag leaves the catalog untouched. `--now` pins the recorded `updated_at` and `catalog.updated_at` for deterministic output.
 - Annotations are additive schema fields (`attestation: {owner, expires, note, updated_at}`) on agents, MCP servers and skills; catalogs without annotations remain valid `agent-catalog/v1`. Annotations survive re-imports and show up in `diff`, `show`, `export --out json`, text listing (`owner=... expires=... EXPIRED`) and `stats` (`attested`/`expired` counts).
 - There is no signed attestation workflow yet: annotations record operator input in the catalog file, so protect the catalog with detached signatures (below) if you need tamper evidence.
+
+### Expiry gate (`check`) and webhook notifications (`notify`)
+
+`check` is the offline CI gate. It classifies every entry with an attestation expiry date relative to the UTC date of `--now` (default: current time):
+
+```sh
+agent-catalog check --catalog catalog.json --expiring-within 14 --now 2026-12-22T00:00:00Z --fail-on-expired
+agent-catalog check --catalog catalog.json --expiring-within 14 --out json
+```
+
+- Exit codes: `0` clean (or expired entries present without `--fail-on-expired`), `2` expired attestations found and `--fail-on-expired` was set, `1` usage/IO error.
+- `--expiring-within DAYS` reports not-yet-expired entries whose expiry is on or before today + DAYS (`0` = only expired entries). Expiry remains inclusive through the expiry date.
+- Text output has one `expiry check:` summary line and one `EXPIRED`/`EXPIRING` line per entry; `--out json` emits `{generated_at, today, expiring_before, total, expired_count, expiring_count, valid_count, expired[], expiring[]}` with entries sorted by `(expires, kind, id)`.
+- The `notify` payload embeds the same report under `schema: "agent-catalog.expiry-notification/v1"`.
+
+`notify` POSTs the expiry summary as JSON to a generic webhook (Slack/Discord/Teams workflow URLs, a small relay, or an internal endpoint). It is the only command besides `serve` that performs network I/O, and only when `--webhook-url` is given:
+
+```sh
+agent-catalog notify --catalog catalog.json --webhook-url https://hooks.example.test/notify \
+  --expiring-before 14 --token-file webhook.token --fail-on-expired
+agent-catalog notify --catalog catalog.json --webhook-url https://hooks.example.test/notify --dry-run
+```
+
+- Payload: `{schema, tool, tool_version, generated_at, today, expiring_before, status, expired_count, expiring_count, expired[], expiring[], stats, summary}`. `status` is `expired` / `warning` / `ok`; `expired` and `expiring` are always arrays (never `null`); `stats` is the full `stats --json` summary (omitted with `--stats=false`); `summary` is always present.
+- `--expiring-before DAYS` is the expiring window in days from today (default `7`, `0` = only expired entries) — the flag is a day count, not a date.
+- Transport: `POST` with `Content-Type: application/json`, `User-Agent: agent-catalog`, `X-Agent-Catalog-Event: attestation-expiry`, and `Authorization: Bearer <token>` when `--token-file` (or a token) is configured. Redirects are never followed.
+- Retries: up to `--attempts` (default `3`, 1–10) on network errors, `408`, `429` and `5xx`, with exponential backoff (500 ms, 1 s, ...); other `4xx` responses fail immediately. Each attempt is bounded by `--timeout` (default `10s`). A delivery succeeds only on `2xx`; otherwise exit `1`.
+- Secrets: the bearer token is read from `--token-file` (file contents are never printed), never logged and redacted from error messages; URL userinfo, query and fragment are stripped from the printed success line.
+- `--dry-run` prints the exact JSON payload to stdout without sending anything (and still honours `--fail-on-expired` with exit `2`).
+- `--fail-on-expired` delivers (or prints) first, then exits `2` when any attestation is expired, so a scheduled job fails visibly after alerting.
+- `.github/workflows/catalog-expiry.yml` is an example scheduled workflow (weekly cron + `workflow_dispatch`) that builds the binary, runs `check --fail-on-expired`, optionally calls `notify` when repository secrets `CATALOG_WEBHOOK_URL` / `CATALOG_WEBHOOK_TOKEN` are configured, and uploads the expiry reports. It never pushes to the repository.
 
 ### Read-only catalog server (`serve`)
 
@@ -255,6 +306,39 @@ Signatures are detached Ed25519 sidecars following the convention used by the si
   - `aig.file-signature/v1` — Ed25519 over `"aig-file:" + sha256` for AIG exports, `key_id` prefixed `ed25519:`.
 - agent-preflight reports have no signature format, so they can only be imported unverified (or wrapped/signed with `agent-catalog sign` as `agent-catalog.signature/v1`).
 
+#### Multi-signature bundles (`agent-catalog.signatures/v1`)
+
+Repeating `--key` on `sign` writes a multi-signature bundle at `<file>.sig.json` instead of a single `.sig` (one `--key` keeps the classic `<file>.sig` sidecar, unchanged):
+
+```json
+{
+  "schema": "agent-catalog.signatures/v1",
+  "algorithm": "ed25519",
+  "file": "catalog-export.json",
+  "sha256": "<hex sha256 of the signed file bytes>",
+  "signatures": [
+    {"key_id": "0123456789abcdef", "signed_at": "2026-12-27T00:00:00Z", "file": "catalog-export.json", "sha256": "<hex>", "signature": "<base64 Ed25519 over raw bytes>"}
+  ]
+}
+```
+
+- Every signature covers the raw bytes of the target file; `signatures` is sorted by `key_id`, each key appears at most once, and the bundle is written atomically only after all keys load.
+- `verify --public-key A --public-key B [--public-key C ...] [--threshold N] <file>`: `--threshold` defaults to the number of **distinct** supplied public keys (all-of-N). With `--threshold N`, any N distinct supplied keys whose bundle signatures verify satisfy the policy. Duplicate `--public-key` values are counted once. Invalid thresholds (negative, or greater than the number of distinct keys) are rejected.
+- When `--sig` is omitted, `verify` uses `<file>.sig.json` if it exists, otherwise `<file>.sig`. A single-signature `.sig` sidecar (agent-catalog or sibling schema) can only satisfy a threshold of 1; asking for 2-of-2 against a single sidecar fails closed.
+- Bundles are parsed strictly (unknown fields rejected); a mismatched file digest, tampered signature, duplicate key entry, wrong algorithm/schema or too few valid signatures fails closed with a non-zero exit. `--json` emits `{schema, file, sha256, algorithm, signed_at, key_id, threshold, required, keys_supplied, verified_key_ids, signatures}`.
+- `import --verify-key A --verify-key B ... [--threshold N]` applies the same policy to every artifact before importing anything: a `<artifact>.sig.json` bundle is verified with the threshold, otherwise `<artifact>.sig` (single signature, threshold must be 1), otherwise a warning unless `--require-signature` is set. A failed verification leaves the catalog untouched.
+
+#### Key rotation (`rotate`)
+
+```sh
+agent-catalog rotate --old-key old-private.pem --new-key new-private.pem [--now RFC3339] <file...>
+```
+
+- Each file's existing sidecar (`<file>.sig.json` bundle, else `<file>.sig`) must verify with the old key; a wrong key, tampered file, same key, missing sidecar or bundle without a signature from the old key is refused.
+- Multi-file rotation is all-or-nothing: every file is checked before any sidecar is written.
+- The new `<file>.sig.json` contains the fresh signature from the new key plus any other signatures carried over from the previous bundle (still bound to the current file digest and still verified against their own keys). A previous single `<file>.sig` is removed after the bundle is written.
+- Rotation is explicit and offline: there is no automatic key discovery, revocation list or transparency log.
+
 ---
 
 ## Importers and merge rules
@@ -267,9 +351,10 @@ Signatures are detached Ed25519 sidecars following the convention used by the si
 | Agent Identity Graph snapshot | `schema: "agent-identity-graph/v1"` or `agent-identity-graph.snapshot/v1` |
 | agent-preflight report | `schema` starting `agent-preflight`, or JSON with `findings` + `target` |
 | AgentIR case manifest | `schema: "agentir.case/v1"` |
-| Catalog file | `schema: "agent-catalog/v1"` |
+| CycloneDX AI-BOM / SBOM | `bomFormat: "CycloneDX"` (specVersion `1.5` or `1.6` accepted; other versions fail with an explicit error) |
+| Catalog file | `schema: "agent-catalog/v1"` — merged into the target catalog using the federation rules below (not imported as a source artifact) |
 
-Unknown formats fail with an explicit error; use `--kind` to force a parser.
+Unknown formats fail with an explicit error; use `--kind` to force a parser (`mcpmap`, `aig`, `agent-preflight`, `agentir`, `cyclonedx`, `catalog`).
 
 ### What each importer reads
 
@@ -299,6 +384,44 @@ Unknown formats fail with an explicit error; use `--kind` to force a parser.
 - Files with no harness are validated (unique non-empty `id`) but do not create entries. Re-importing the same manifest is idempotent; importing another manifest for the same harness merges observations (existing attributes are kept, first import wins, consistent with the other importers).
 - Malformed JSON, wrong schema, empty `files`, empty file `id` and duplicate file `id` fail cleanly without changing the catalog.
 
+**CycloneDX AI-BOM (`bomFormat: "CycloneDX"`, specVersion 1.5 or 1.6)**
+
+`examples/ai-bom.cdx.json` is a synthetic CycloneDX 1.6 AI-BOM. The importer validates `bomFormat`, `specVersion` (`1.5`/`1.6`), `metadata.component`, and that every component (recursively, including nested `components[]`) has a `name` or `bom-ref` **before** merging anything, so a malformed BOM never leaves a partially imported catalog. `metadata.component` is the BOM subject: it is not turned into an entry, but its `name@version` is recorded as `cdx_root_component`.
+
+Mapping is deterministic and applied to every component in `components[]`:
+
+| Condition (checked in this order) | Catalog entry |
+|---|---|
+| Property `cdx:ai:mcp` or `agentsec:mcp` truthy; or property `cdx:ai:protocol`/`agentsec:protocol`/`protocol` equal to `mcp`; or a `application`/`service`/`platform` component whose name, `bom-ref` or description contains `mcp` | **MCP server** |
+| Property `cdx:ai:agent`, `agentsec:agent` or `cdx:ai:is-agent` truthy; or any other `application`/`service`/`platform` component | **Agent** |
+| Anything else (`library`, `framework`, `machine-learning-model`, `data`, `file`, ...) | **Skill** |
+
+- **MCP server**: ID `mcp:<normalized-url>` when an endpoint URL is known (`cdx:ai:endpoint`, `cdx:ai:url`, `agentsec:endpoint`, `agentsec:url`, `url`/`endpoint` property, else the first `externalReferences[].url`), otherwise `mcp:<name>`; `transport` from `cdx:ai:transport`/`agentsec:transport` (default inferred from the URL, else `unknown`/empty); `auth` from `cdx:ai:auth`/`agentsec:auth`/`auth`; `server_name` = component name, `server_version` = component version; `protocol_version` from `cdx:ai:protocol-version`/`agentsec:protocol-version`.
+- **Agent**: ID `agent:<normalized-url>` when a URL is known, otherwise `agent:<component-type>/<name>`; `kind` = CycloneDX component type (`application`, `service`, `platform`, ...).
+- **Skill**: `kind` = `model` (`machine-learning-model`), `dataset` (`data`), `library`, `framework`, or `skill` for other types; ID `skill:<owner>/<name>`.
+- **Owner**: property `agentsec:owner`/`cdx:ai:owner`/`owner`, else the first non-empty of supplier name, publisher, author, group. **Provider**: publisher, else supplier.
+- **Provenance attributes**: `cdx_type`, `cdx_bom_ref`, `cdx_version`, `cdx_group`, `cdx_purl`, `cdx_supplier`, `cdx_publisher`, `cdx_author`, `cdx_license`, `cdx_parent_ref` (for nested components), `cdx_root_component`, `cdx_spec_version`, `cdx_serial_number`, `cdx_hashes` (sorted `ALG:hex`), `cdx_sha256` (first SHA-256 hash), `cdx_properties` (every property verbatim, e.g. `cdx:ai:*`, `agentsec:*`), `cdx_external_references`, `description`.
+- **Observation**: `{source: "cyclonedx", ref: <serialNumber or file basename>, url, first_seen, last_seen}`.
+- **Attestation**: a valid `YYYY-MM-DD` value in property `agentsec:expires` (or `cdx:ai:expires`) becomes the entry's attestation expiry.
+- **Merging**: entries merge with existing catalog entries through the regular identity rules (for example an AI-BOM `release-agent` with the A2A endpoint merges with the MCPMap/AIG entry, and `docs-mcp` at `https://mcp.example.test/mcp` merges with the MCPMap `docs` server); existing non-empty fields are kept, attributes/observations/tools/findings are unioned. Re-importing the same BOM is idempotent and produces an empty `diff`. `--kind cyclonedx` forces the parser.
+
+### Cross-catalog federation (`merge` / `federate` / `import`)
+
+`merge` (alias `federate`) merges one or more other `agent-catalog/v1` catalogs into a target catalog:
+
+```sh
+agent-catalog merge --catalog federated.json --source team-a.json --source team-b.json [--label NAME] [--now RFC3339]
+agent-catalog import --catalog federated.json --label team-b team-b.json   # auto-detected catalog file
+```
+
+- Entries are merged by their existing catalog IDs (the identity rules already encoded in the source catalog), using the regular additive merge: empty fields filled, lists/tools/findings unioned and sorted, exposure monotonic, existing attributes win. Overlapping entries therefore collapse into one.
+- Each federated entry gets an observation `{source: "federated", ref: <label>}` (no timestamp, so re-federation never duplicates it) and the label is appended to `attributes.federated_from` (sorted, deduplicated).
+- Attestations are carried over: an entry without one adopts the source attestation; an existing attestation is kept.
+- The source catalog is recorded in `sources[]` as `{kind: "federated", path, label, imported_at, sha256}`.
+- `--label` sets the label for every source of that command; without it, a source that was itself federated from a single labeled catalog passes that label through, otherwise the source file basename is used. For `import`, `--label` applies to the `agent-catalog/v1` files on that command line.
+- Output is deterministic (entries sorted by ID); re-merging the same sources with the same labels produces no diff. Source conflict resolution is "first wins" in `--source` order, consistent with the importer rule that existing non-empty fields are kept.
+- A source that is not a valid `agent-catalog/v1` document fails the command with exit `1`.
+
 ### Identity and merging
 
 Merge keys are deterministic and stable across tools:
@@ -324,7 +447,7 @@ Re-importing identical artifacts yields an **empty diff** and no duplicate entri
 
 - The catalog builder does **not** call MCPMap, AIG, agent-preflight or AgentIR binaries; it reads their JSON artifacts. This keeps the catalog portable and offline.
 - To build the loop: `mcpmap` produces inventories (`--save-inventory`), `aig build --mcpmap inventory.json` produces a cross-linked snapshot, `agent-preflight` produces JSON reports, `agentir collect` produces a case manifest, and `agent-catalog import` merges them.
-- Import, query, export, diff, signing and doctor use no network, execute no paths/commands/URLs from artifacts and use no credentials. The only listener is the explicit read-only `serve` command (loopback by default). Catalog entries are metadata, not verification of live state.
+- Import, query, export, diff, signing, federation and doctor use no network, execute no paths/commands/URLs from artifacts and use no credentials. The only listener is the explicit read-only `serve` command (loopback by default), and the only outbound request is the explicit `notify --webhook-url` POST (bounded retries/timeouts; `--dry-run` sends nothing). Catalog entries are metadata, not verification of live state.
 
 ---
 
@@ -388,29 +511,31 @@ Re-importing identical artifacts yields an **empty diff** and no duplicate entri
 }
 ```
 
-Catalog files are strict JSON (unknown fields rejected on load at every level), written atomically (temp file + rename), and sorted deterministically by ID. `attestation` is an optional additive field on agents, MCP servers and skills; catalogs written by v0.1.0 load unchanged.
+Catalog files are strict JSON (unknown fields rejected on load at every level), written atomically (temp file + rename), and sorted deterministically by ID. `attestation` is an optional additive field on agents, MCP servers and skills; catalogs written by v0.1.0 load unchanged. v0.3.0 only widens additive vocabularies inside `agent-catalog/v1`: `sources[].kind` and observation `source` accept `cyclonedx` and `federated`, source records gain an optional `label`, agents may carry a CycloneDX component type as `kind` (free-form string), and skills may use `kind` `model`, `dataset`, `library` or `framework`. `federated_from` lives inside `attributes`.
 
 The document format is published as JSON Schema draft 2020-12 in [`schemas/agent-catalog.v1.schema.json`](schemas/agent-catalog.v1.schema.json) (schema id `agent-catalog/v1`; see [`schemas/README.md`](schemas/README.md) for the compatibility policy and the example fixture). It describes catalog files and `export --out json` output; `go test ./...` validates a freshly built catalog and a committed fixture against it, so schema drift fails CI. Changes within `agent-catalog/v1` are additive only; consumers should ignore unknown properties.
 
 ## Limits and roadmap
 
 **Known limits (alpha):**
-- **JSON catalog store only — a deliberate zero-dependency choice.** The project uses the Go standard library only, so there is no SQLite driver; catalogs are designed to be committed or stored as artifacts, merged via `import`/`diff`, and served read-only from memory. For large multi-writer deployments, a database backend would be needed.
+- **JSON catalog store only — a deliberate zero-dependency choice.** The project uses the Go standard library only, so there is no SQLite driver; catalogs are designed to be committed or stored as artifacts, merged via `import`/`merge`/`diff`, and served read-only from memory. For large multi-writer deployments, a database backend would be needed.
 - The HTTP server is a read-only in-memory snapshot: no live reload (restart to pick up changes), no built-in TLS, no write API, no pagination beyond `limit`, and no user/role management beyond an optional single bearer token.
-- Signing covers detached Ed25519 signatures with a pinned public key. There is no key revocation, rotation, transparency log or multi-signature policy; annotations themselves are not individually signed (sign the catalog/export if you need tamper evidence).
-- Source signature verification depends on the sibling tools' formats: MCPMap inventories (`mcpmap.signature/v1`), AgentIR manifests (`agentir.signature/v1`) and AIG snapshots/exports (`agent-identity-graph.signature/v1`, `aig.file-signature/v1`) are supported; agent-preflight has no signature format and is imported unverified unless wrapped with `agent-catalog sign`.
+- Signing covers detached Ed25519 signatures with pinned public keys, M-of-N threshold policies over `agent-catalog.signatures/v1` bundles, and explicit offline rotation (`rotate`). There is no automatic key discovery, revocation list, transparency log or hardware-key support; annotations themselves are not individually signed (sign the catalog/export if you need tamper evidence).
+- Source signature verification depends on the sibling tools' formats: MCPMap inventories (`mcpmap.signature/v1`), AgentIR manifests (`agentir.signature/v1`) and AIG snapshots/exports (`agent-identity-graph.signature/v1`, `aig.file-signature/v1`) are supported as single-signature sidecars; agent-preflight has no signature format and is imported unverified unless wrapped with `agent-catalog sign` (single `.sig` or `.sig.json` bundle).
 - Importers support the documented artifact shapes; agent-preflight subcommand report formats vary, so only the mapped fields are captured and unmapped fields are not preserved. The AgentIR importer reads only `manifest.json` and derives harness-level coding agents, not individual sessions or findings.
-- No live collection: MCPMap, AIG, agent-preflight and AgentIR must run first and produce JSON. No network calls except the explicit local `serve` listener.
+- The CycloneDX importer maps components by the documented deterministic rules (MCP/agent markers, component type, name heuristics); it does not evaluate model cards, training-data provenance or arbitrary CycloneDX `formulation`/`declarations` sections, and only CycloneDX JSON 1.5/1.6 is accepted (no XML or 1.4).
+- No live collection: MCPMap, AIG, agent-preflight, AgentIR and AI-BOM generators must run first and produce JSON. Network calls exist only in the explicit local `serve` listener and the explicit `notify --webhook-url` POST.
 - URL-based identity is exact after trimming trailing `/` and lowercasing; URLs with differing schemes/hosts/paths are separate entries. Non-URL agents merge by name only.
 - Observations retain first/last seen from artifact timestamps; the catalog does not track deletion history beyond what `diff` reports.
-- Attestation expiry is a UTC date with no time-of-day granularity; expiring-soon notifications/scheduling are not built in (`list --expiring-before` and `/api/entries?expiring_before=` are pull-only).
-- Skills are a flat catalog of A2A agent-card skills and preflight skill declarations; there is no schema validation of skill capability contracts yet.
+- Federation merges by catalog ID with "first wins" field values; it does not rename or re-key entries, resolve conflicting owners/attestations automatically (existing attestations are kept), or pull from remote catalogs (sources must be local files).
+- Attestation expiry is a UTC date with no time-of-day granularity. `check` and `notify` evaluate it on demand or on a schedule you configure; there is no built-in daemon. Webhook delivery is at-least-once with bounded retries (no durable outbox, no dead-letter queue), and payloads are unsigned — use HTTPS and a token; `notify` does not verify TLS certificates beyond the Go defaults.
+- Skills are a flat catalog of A2A agent-card skills, preflight skill declarations and CycloneDX model/dataset/library/framework components; there is no schema validation of skill capability contracts yet.
 
 **Roadmap:**
-- Additional importers: MCPMap A2A/agent JSON reports, AIG CSV/Neo4j exports, CycloneDX AI-BOM.
-- Scheduled `diff`/expiry alerting and webhook/CI integrations.
-- Key rotation/revocation guidance, signed attestations and multi-signature policies.
-- Richer skill schema (inputs/outputs, risk hints) and cross-catalog federation.
+- Additional importers: MCPMap A2A/agent JSON reports, AIG CSV/Neo4j exports, CycloneDX XML.
+- Signed webhook payloads and a durable notification queue for multi-receiver delivery.
+- Revocation/expiry metadata for signing keys and signed attestations.
+- Richer skill schema (inputs/outputs, risk hints) and remote catalog federation.
 - Server ergonomics: optional live reload from a read-only catalog path and TLS termination guidance.
 
 See [CHANGELOG.md](CHANGELOG.md).
@@ -429,21 +554,22 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 Repo layout:
 
 ```text
-cmd/agent-catalog/            # CLI (import, list, show, stats, export, diff, annotate, serve, keygen, sign, verify, doctor, version)
-internal/catalog/             # model, annotations/attestations, deterministic store, importers (incl. AgentIR), query, diff, renderers
+cmd/agent-catalog/            # CLI (import, list, show, stats, export, diff, annotate, check, notify, merge/federate, serve, keygen, sign, verify, rotate, doctor, version)
+internal/catalog/             # model, annotations/attestations, expiry report, deterministic store, importers (MCPMap/AIG/agent-preflight/AgentIR/CycloneDX), federation, query, diff, renderers
 internal/server/              # read-only HTTP handler + embedded offline HTML page
-internal/sign/                # Ed25519 keygen, detached signing/verification, sibling artifact schemas
-internal/selftest/            # offline doctor fixtures and checks
+internal/sign/                # Ed25519 keygen, detached signing/verification, signature bundles + M-of-N thresholds, rotation, sibling artifact schemas
+internal/notify/              # expiry webhook payload + bounded-retry POST client
+internal/selftest/            # offline doctor fixtures and checks (28 assertions)
 internal/schemacheck/         # stdlib-only JSON Schema validator + catalog schema tests
 schemas/                      # published agent-catalog/v1 JSON Schema, README and testdata fixture
-examples/                     # synthetic MCPMap inventory, AIG snapshot, agent-preflight report and AgentIR manifest
+examples/                     # synthetic MCPMap inventory, AIG snapshot, agent-preflight report, AgentIR manifest and CycloneDX AI-BOM
 Formula/agent-catalog.rb      # Homebrew formula (tap: Amirhosseing/agent-catalog)
 bucket/agent-catalog.json     # Scoop manifest (bucket: Amirhosseing/agent-catalog)
 packaging/winget/             # winget singleton manifest (Amirhosseing.AgentCatalog; submission is manual)
 scripts/build-release.sh      # cross-platform release archive builder
 scripts/make-sbom.py          # CycloneDX 1.5 SBOM generator + checksums writer for release archives
 scripts/update_packaging.py   # refresh Formula/bucket/winget version, URLs and SHA-256 from checksums.txt
-.github/workflows/            # ci (Linux/Windows/macOS-Intel), CodeQL, OpenSSF Scorecard, release (SBOM + attest + cosign)
+.github/workflows/            # ci (Linux/Windows/macOS-Intel), catalog-expiry (scheduled check/notify example), CodeQL, OpenSSF Scorecard, release (SBOM + attest + cosign)
 ```
 
 Tests use temporary directories and synthetic fixtures only; no network calls or real data. `go test ./...` includes schema validation (`internal/schemacheck`) of a freshly built catalog and the committed fixture. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
