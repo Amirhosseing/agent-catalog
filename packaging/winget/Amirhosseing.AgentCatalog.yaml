@@ -2,7 +2,7 @@
 # InstallerUrl and InstallerSha256 from checksums.txt via scripts/update_packaging.py.
 # Submitting the updated manifest to microsoft/winget-pkgs is a manual step.
 PackageIdentifier: Amirhosseing.AgentCatalog
-PackageVersion: 0.2.1
+PackageVersion: 0.3.0
 PackageLocale: en-US
 Publisher: Amirhosseing
 PublisherUrl: https://github.com/Amirhosseing
@@ -32,9 +32,9 @@ Installers:
     InstallerType: zip
     NestedInstallerType: portable
     NestedInstallerFiles:
-      - RelativeFilePath: agent-catalog_0.2.1_windows_amd64/agent-catalog.exe
+      - RelativeFilePath: agent-catalog_0.3.0_windows_amd64/agent-catalog.exe
         PortableCommandAlias: agent-catalog
-    InstallerUrl: https://github.com/Amirhosseing/agent-catalog/releases/download/v0.2.1/agent-catalog_0.2.1_windows_amd64.zip
-    InstallerSha256: 65f17201e70f85af0fd505687319563de7aae22228c06d82116571a067ddbf2e
+    InstallerUrl: https://github.com/Amirhosseing/agent-catalog/releases/download/v0.3.0/agent-catalog_0.3.0_windows_amd64.zip
+    InstallerSha256: 9f5b58ce725ab1ae29771e2836cdfeceebc7cdf27d2409833257ba1148fa2be2
 ManifestType: singleton
 ManifestVersion: 1.6.0

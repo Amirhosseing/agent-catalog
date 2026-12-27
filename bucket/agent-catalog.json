@@ -1,13 +1,13 @@
 {
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Offline, persistent registry for agents, MCP servers and skills",
   "homepage": "https://github.com/Amirhosseing/agent-catalog",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Amirhosseing/agent-catalog/releases/download/v0.2.1/agent-catalog_0.2.1_windows_amd64.zip",
-      "hash": "65f17201e70f85af0fd505687319563de7aae22228c06d82116571a067ddbf2e",
-      "extract_dir": "agent-catalog_0.2.1_windows_amd64"
+      "url": "https://github.com/Amirhosseing/agent-catalog/releases/download/v0.3.0/agent-catalog_0.3.0_windows_amd64.zip",
+      "hash": "9f5b58ce725ab1ae29771e2836cdfeceebc7cdf27d2409833257ba1148fa2be2",
+      "extract_dir": "agent-catalog_0.3.0_windows_amd64"
     }
   },
   "bin": "agent-catalog.exe",
