@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+title: "Agent Catalog"
+message: "If you use this software, please cite it as below."
+type: software
+authors:
+  - name: "Amirhosseing"
+repository-code: "https://github.com/Amirhosseing/agent-catalog"
+url: "https://github.com/Amirhosseing/agent-catalog"
+license: Apache-2.0
+version: "0.3.0"
+date-released: "2026-12-27"
+keywords: [AI agents, MCP, skills, inventory, attestation, CycloneDX]
+abstract: A deterministic offline catalog for AI agents, MCP servers and skills with attestations and federation.

@@ -17,6 +17,8 @@ The other tools in the Agent Security Stack produce **per-scan** facts: an MCPMa
 
 No cloud credentials and no execution of imported content. Imports, queries, federation and signing never touch the network; the only network-capable commands are the explicitly started read-only `serve` listener and the explicit `notify --webhook-url` expiry webhook POST. Catalog JSON is deterministic and diffs cleanly, can be annotated with owners/attestation expiries, gated in CI (`check`), alerted on (`notify`), federated across teams (`merge`) and signed with Ed25519 (single signatures, M-of-N bundles and key rotation).
 
+**Evidence:** [comparison and scope](docs/comparison.md) · [benchmark method](docs/benchmark.md).
+
 ---
 
 ## Installation
